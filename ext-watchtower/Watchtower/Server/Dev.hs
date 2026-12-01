@@ -522,7 +522,8 @@ memoryHandler state = do
     packages <- STM.readTVarIO (Client.packages state)
     pure (length projects, Map.size fileInfo, Map.size packages)
 
-  -- RTS stats (enabled only with +RTS -T). If disabled, report enabled: false
+  -- RTS stats (-T is enabled by default in our executable). Older/custom builds
+  -- without it still report enabled: false.
   rtsJson <- liftIO $ do
     enabled <- RT.getRTSStatsEnabled
     if not enabled
