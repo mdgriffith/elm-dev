@@ -61,6 +61,23 @@ sequenceDiagram
     V-->>B: JS module for Main.elm
 ```
 
+## Development Source Maps
+
+The plugin's development `load()` result is `{ code, map: { mappings: '' } }`
+for every compiled Elm module, including cache hits and CLI/daemon compilation.
+The generated JavaScript wrapper has no meaningful mapping to Elm source.
+Returning a string or `map: null` lets Vite generate an inline fallback source
+map of that wrapper, substantially increasing large module responses.
+
+The explicit empty map suppresses that fallback without changing HMR, debugger
+selection, compiler modes, non-Elm modules, or production builds.
+The canonical plugin lives in `apps/ts-tool/vite.mjs`; npm's prepack script
+copies it into `installers-elm-dev/npm/ts-tool/vite.mjs`.
+
+Run the focused real-server regression with
+`node --test scripts/test-vite-sourcemaps.mjs`. It uses local fake compiler/daemon
+fixtures rather than a compiler build or external service.
+
 ## File Change Flow (Current)
 
 ```mermaid

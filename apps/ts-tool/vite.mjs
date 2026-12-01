@@ -517,7 +517,9 @@ export default function elmDevPlugin(options = {}) {
             }
             if (loggingEnabled) log('load', id);
             if (isBuild) return readFile(toAbsolute(id), 'utf8');
-            return compileElmModule(id);
+            // Generated JS has no Elm source mapping. An explicit empty map
+            // prevents Vite from generating a large fallback map for the wrapper.
+            return { code: await compileElmModule(id), map: { mappings: '' } };
         },
 
         async transform(_source, id) {
