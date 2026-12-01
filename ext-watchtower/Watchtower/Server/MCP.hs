@@ -65,7 +65,6 @@ import qualified Gen.Config as Config
 import qualified Gen.Generate
 import qualified Gen.Commands.Spec
 import qualified Ext.Test.Spec as SpecSupport
-import qualified Ext.Test.Compile as TestCompile
 import qualified Gen.Templates as Templates
 import GHC.Generics
 import qualified Stuff
@@ -3368,26 +3367,46 @@ compileLocalDocs state root production path = do
   canonical <- Dir.canonicalizePath path
   let isTest = not (any (containsFile canonical) identities)
       context = if isTest then root </> "elm-stuff/elm-dev-test" else root
-  prepared <- if isTest then TestCompile.prepare root [canonical] else pure (Right ())
-  case prepared of
-    Left problem -> pure (Left (Text.pack problem))
-    Right () -> do
+      flags = CompileHelpers.Flags CompileHelpers.Dev CompileHelpers.NoOutput CompileHelpers.DebuggerNone
+  if isTest
+    then do
+      isolated <- TestRunner.docsIsolated root canonical
+      case isolated of
+        Left (TestRunner.RunFailed problem) -> pure (Left (Text.pack problem))
+        Left (TestRunner.TimedOut seconds) -> pure (Left ("Test documentation compilation timed out after " <> Text.pack (show seconds) <> " seconds"))
+        Right docs -> case Map.elems docs of
+          [doc] -> do
+            let name = Docs._name doc
+            previous <- DocsSnapshot.entriesForProject context
+            DocsSnapshot.publish context 0 flags (Map.insert canonical (name, doc) previous)
+            pure (Right (ModuleResolved name (Just canonical) Nothing doc))
+          _ -> pure (Left "Test documentation worker did not return exactly one module")
+    else do
+      -- Normal compilation already publishes docs. Do not recompile the whole
+      -- dependency graph for every file/module/value query when it is fresh.
+      existing <- Client.getExistingProject root state
+      cached <- case existing of
+        Left _ -> pure Nothing
+        Right (pc, _) -> do
+          _ <- Watchtower.State.Compile.ensureProjectDocs state "mcp.docs.target" pc
+          versions <- Versions.readVersions root
+          snapshot <- DocsSnapshot.lookupFresh root (Versions.fsVersion versions) (Client.flags pc)
+          pure (snapshot >>= Map.lookup canonical)
+      case cached of
+        Just doc -> pure (Right (ModuleResolved (Docs._name doc) (Just canonical) Nothing doc))
+        Nothing -> compileUncachedProductionDocs canonical flags
+  where
+    compileUncachedProductionDocs canonical flags = do
       Ext.CompileMode.setModeMemory
-      let flags = CompileHelpers.Flags CompileHelpers.Dev CompileHelpers.NoOutput CompileHelpers.DebuggerNone
-      (result, infos) <- Dir.withCurrentDirectory context $
-        Ext.CompileProxy.compileFullAnalysis context (NE.List canonical []) flags (Just (Client.packages state))
+      (result, infos) <- Dir.withCurrentDirectory root $
+        Ext.CompileProxy.compileFullAnalysis root (NE.List canonical []) flags (Just (Client.packages state))
       case result of
-        Left problem -> pure (Left ("Cannot compile documentation in " <> Text.pack context <> ":\n" <> Text.pack (Exit.toString (Exit.reactorToReport problem))))
+        Left problem -> pure (Left ("Cannot compile documentation in " <> Text.pack root <> ":\n" <> Text.pack (Exit.toString (Exit.reactorToReport problem))))
         Right _ -> do
           entries <- mapM (\(file, info) -> do
             key <- Dir.canonicalizePath file
             pure (key, info)) (Map.toList infos)
           let docsEntries = Map.fromList [(file, (name, docs)) | (file, info) <- entries, Just name <- [Client.moduleName info], Just docs <- [Client.docs info]]
-          -- Test docs have a separate owner, never overwrite the production snapshot.
-          if isTest then do
-            previous <- DocsSnapshot.entriesForProject context
-            DocsSnapshot.publish context 0 flags (Map.union docsEntries previous)
-          else pure ()
           pure $ case Map.lookup canonical docsEntries of
             Just (name, docs) -> Right (ModuleResolved name (Just canonical) Nothing docs)
             Nothing -> Left ("Compilation succeeded but did not produce docs for " <> Text.pack canonical)

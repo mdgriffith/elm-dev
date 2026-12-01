@@ -4,6 +4,7 @@
 module Ext.Dev.Warnings
   ( addAliasesToMissingTypeSignatures
   , unusedWarnings
+  , forceWarnings
   )
 where
 
@@ -18,6 +19,44 @@ import qualified AST.Source as Src
 import qualified AST.Canonical as Can
 import qualified Reporting.Warning as Warning
 import qualified Debug.Trace
+
+-- A cached warning must not keep the source module, canonicalizer environment,
+-- or complete dependency interface map alive through deferred enrichment.
+-- Force inferred types too: forcing just the list/constructors is insufficient.
+forceWarnings :: [Warning.Warning] -> ()
+forceWarnings =
+    foldr (\warning rest -> forceWarning warning `seq` rest) ()
+  where
+    forceWarning warning =
+      case warning of
+        Warning.UnusedImport region name -> region `seq` name `seq` ()
+        Warning.UnusedVariable region context name -> region `seq` context `seq` name `seq` ()
+        Warning.MissingTypeAnnotation region name tipe -> region `seq` name `seq` forceType tipe
+
+    forceType tipe =
+      case tipe of
+        Can.TLambda a b -> forceType a `seq` forceType b
+        Can.TVar name -> name `seq` ()
+        Can.TType home name args -> home `seq` name `seq` forceTypes args
+        Can.TRecord fields ext ->
+          Data.Map.foldrWithKey
+            (\name (Can.FieldType _ field) rest -> name `seq` forceType field `seq` rest)
+            () fields `seq` forceMaybe idForce ext
+        Can.TUnit -> ()
+        Can.TTuple a b c -> forceType a `seq` forceType b `seq` forceMaybe forceType c
+        Can.TAlias home name args real ->
+          home `seq` name `seq`
+            foldr (\(arg, value) rest -> arg `seq` forceType value `seq` rest) () args `seq`
+              case real of
+                Can.Holey value -> forceType value
+                Can.Filled value -> forceType value
+
+    forceTypes = foldr (\tipe rest -> forceType tipe `seq` rest) ()
+    idForce value = value `seq` ()
+    forceMaybe force value =
+      case value of
+        Nothing -> ()
+        Just a -> force a
 
 
 

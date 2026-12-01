@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Ext.Dev.Docs (fromArtifacts) where
+module Ext.Dev.Docs (fromArtifacts, forceModule) where
 
 
 
@@ -23,6 +23,43 @@ import qualified Json.String
 import qualified Compile
 import qualified AST.Canonical as Can
 import qualified AST.Source as Src
+
+-- Materialize the small documentation result before caching it. Otherwise its
+-- deferred type extraction can retain canonical modules and inferred-type maps.
+-- Walk the actual data instead of allocating rendered JSON just to force it.
+forceModule :: Docs.Module -> ()
+forceModule (Docs.Module name comment unions aliases values binops) =
+    name `seq` comment `seq`
+      forceMap forceUnion unions `seq`
+      forceMap forceAlias aliases `seq`
+      forceMap forceValue values `seq`
+      forceMap forceBinop binops
+  where
+    forceUnion (Docs.Union text args cases) =
+      text `seq` forceNames args `seq`
+        forceList (\(tag, types) -> tag `seq` forceList forceType types) cases
+    forceAlias (Docs.Alias text args tipe) =
+      text `seq` forceNames args `seq` forceType tipe
+    forceValue (Docs.Value text tipe) = text `seq` forceType tipe
+    forceBinop (Docs.Binop text tipe assoc precedence) =
+      text `seq` forceType tipe `seq` assoc `seq` precedence `seq` ()
+    forceNames = forceList (\value -> value `seq` ())
+
+    forceType tipe =
+      case tipe of
+        Type.Lambda a b -> forceType a `seq` forceType b
+        Type.Var variable -> variable `seq` ()
+        Type.Type constructor args -> constructor `seq` forceList forceType args
+        Type.Record fields ext ->
+          forceList (\(field, value) -> field `seq` forceType value) fields `seq`
+            case ext of
+              Nothing -> ()
+              Just variable -> variable `seq` ()
+        Type.Unit -> ()
+        Type.Tuple a b rest -> forceType a `seq` forceType b `seq` forceList forceType rest
+
+    forceMap force = Map.foldrWithKey (\key value rest -> key `seq` force value `seq` rest) ()
+    forceList force = foldr (\value rest -> force value `seq` rest) ()
 
 
 

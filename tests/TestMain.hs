@@ -101,6 +101,12 @@ import qualified System.IO.Temp as Temp
 import qualified Http
 import qualified Stuff
 import qualified Text.Read as Read
+import qualified Ext.Dev.Warnings as DevWarnings
+import qualified Ext.Dev.Docs as DevDocs
+import qualified Elm.Compiler.Type as DocsType
+import qualified Reporting.Warning as Warning
+import qualified System.Mem.Weak as Weak
+import qualified System.IO.Unsafe as Unsafe
 
 main :: IO ()
 main = do
@@ -124,7 +130,18 @@ main = do
       BS.writeFile responsePath successWorkerResponse
     ["__elm-dev-test-check-worker", requestPath, responsePath] ->
       TestRunner.checkWorkerMain LspHelpers.extractDiagnosticsFromReactorByFile requestPath responsePath
+    ["__elm-dev-test-docs-worker", requestPath, responsePath] ->
+      TestRunner.docsWorkerMain requestPath responsePath
     ["--filewatch-tests"] -> sequence filewatchTests >>= reportTestResults
+    ["--docs-memory-tests"] ->
+      sequence
+        [ runTest "cached warnings release deferred inference inputs" testForcedWarningsReleaseInputs
+        , runTest "cached docs release deferred extraction inputs" testForcedDocsReleaseInputs
+        , runTest "test docs workers leave the parent file cache unchanged" testIsolatedTestDocs
+        , runTest "test docs workers reject malformed and oversized responses" testIsolatedDocsResponseLimits
+        , runTest "MCP test docs preserve errors and context" testMcpTestContextDocs
+        , runTest "MCP production docs reuse the fresh snapshot" testMcpDocsReuseSnapshot
+        ] >>= reportTestResults
     ["--registry-lock-probe", root] -> registryLockProbe root
     ["--registry-lock-tests"] ->
       sequence [runTest "registry lock contention does not block the Haskell scheduler" testRegistryLockContention] >>= reportTestResults
@@ -254,6 +271,7 @@ fileCacheTests =
   , runTest "EOF insertion with non-zero char is rejected" testInvalidEofInsertion
   , runTest "CRLF-like content edit remains stable" testCrLfStability
   , runTest "removeDir clears cached descendants recursively" testRemoveDirClearsDescendants
+  , runTest "file cache materializes contents before storing them" testFileCacheReleasesInputs
   ]
 
 docsTests :: [NamedTest]
@@ -270,6 +288,11 @@ docsTests =
   , runTest "restart rebuilds docs from normal analysis without sidecars" testRestartRebuildsDocsInMemory
   , runTest "incremental compile replaces changed docs and retains unchanged docs" testIncrementalCompileUpdatesDocs
   , runTest "deleting a module removes snapshot and file docs" testDeletedModuleRemovesDocs
+  , runTest "test docs workers leave the parent file cache unchanged" testIsolatedTestDocs
+  , runTest "test docs workers reject malformed and oversized responses" testIsolatedDocsResponseLimits
+  , runTest "MCP production docs reuse the fresh snapshot" testMcpDocsReuseSnapshot
+  , runTest "cached warnings release deferred inference inputs" testForcedWarningsReleaseInputs
+  , runTest "cached docs release deferred extraction inputs" testForcedDocsReleaseInputs
   ]
 
 testDocsSnapshotFreshness :: IO Bool
@@ -384,6 +407,76 @@ testDocsSnapshotListingOrder = do
     ])
   listed <- DocsSnapshot.listedModulesForProject root
   pure (map fst listed == [aPath, zPath])
+
+-- Model a deferred calculation retaining a compiler input. The weak key is the
+-- IORef's underlying mutable cell (not its optimizable Haskell wrapper).
+cacheInputProbe :: a -> IO (Weak.Weak (IORef.IORef a), a)
+cacheInputProbe value = do
+  ref <- IORef.newIORef value
+  weak <- IORef.mkWeakIORef ref (pure ())
+  pure (weak, deferredCacheInput ref)
+
+{-# NOINLINE deferredCacheInput #-}
+deferredCacheInput :: IORef.IORef a -> a
+deferredCacheInput ref = Unsafe.unsafePerformIO (IORef.readIORef ref)
+
+probeAlive :: Weak.Weak a -> IO Bool
+probeAlive weak = do
+  value <- Weak.deRefWeak weak
+  Exception.evaluate (Maybe.isJust value)
+
+testFileCacheReleasesInputs :: IO Bool
+testFileCacheReleasesInputs = do
+  root <- uniqueRoot
+  let path = root FilePath.</> "deferred.elmo"
+  (weak, bytes) <- cacheInputProbe (BS.pack [1, 2, 3])
+  Mem.performMajorGC
+  before <- probeAlive weak
+  FileCache.insert path bytes
+  Mem.performMajorGC
+  after <- probeAlive weak
+  stored <- FileCache.lookup path
+  FileCache.delete path
+  pure (before && not after && fmap snd stored == Just (BS.pack [1, 2, 3]))
+
+testForcedWarningsReleaseInputs :: IO Bool
+testForcedWarningsReleaseInputs = do
+  (weak, tipe) <- cacheInputProbe Canonical.TUnit
+  let home = ModuleName.Canonical (Package.toName (Utf8.fromChars "author") "project") (Name.fromChars "Fixture")
+      warnings = [Warning.MissingTypeAnnotation Annotation.zero (Name.fromChars "answer")
+        (Canonical.TAlias home (Name.fromChars "Alias") [] (Canonical.Filled tipe))]
+  Mem.performMajorGC
+  before <- probeAlive weak
+  Exception.evaluate (DevWarnings.forceWarnings warnings)
+  Mem.performMajorGC
+  after <- probeAlive weak
+  -- Keep the forced result alive across GC; do not "fix" retention by dropping it.
+  valid <- Exception.evaluate $ case warnings of
+    [Warning.MissingTypeAnnotation _ _ (Canonical.TAlias _ _ [] (Canonical.Filled Canonical.TUnit))] -> True
+    _ -> False
+  pure (before && not after && valid)
+
+testForcedDocsReleaseInputs :: IO Bool
+testForcedDocsReleaseInputs = do
+  (unionWeak, unionType) <- cacheInputProbe DocsType.Unit
+  (aliasWeak, aliasType) <- cacheInputProbe DocsType.Unit
+  (valueWeak, valueType) <- cacheInputProbe DocsType.Unit
+  (binopWeak, binopType) <- cacheInputProbe DocsType.Unit
+  let comment = JsonString.fromChars ""
+      docs = Docs.Module (Name.fromChars "Fixture") comment
+        (Map.singleton (Name.fromChars "Union") (Docs.Union comment [] [(Name.fromChars "Box", [unionType])]))
+        (Map.singleton (Name.fromChars "Alias") (Docs.Alias comment [] aliasType))
+        (Map.singleton (Name.fromChars "value") (Docs.Value comment valueType))
+        (Map.singleton (Name.fromChars "+") (Docs.Binop comment binopType Docs.Left (Docs.Precedence 5)))
+      inputs = [unionWeak, aliasWeak, valueWeak, binopWeak]
+  Mem.performMajorGC
+  before <- mapM probeAlive inputs
+  Exception.evaluate (DevDocs.forceModule docs)
+  Mem.performMajorGC
+  after <- mapM probeAlive inputs
+  size <- Exception.evaluate (LazyChar8.length (Builder.toLazyByteString
+    (Encode.encodeUgly (Docs.encode (Map.singleton (Docs._name docs) docs)))))
+  pure (and before && not (or after) && size > 0)
 
 emptyDocsModule :: Name.Name -> String -> Docs.Module
 emptyDocsModule moduleName comment =
@@ -2294,6 +2387,93 @@ testSpecReadinessIsReadOnly =
       Left problem -> "--install" `List.isInfixOf` problem && original == after && not configured
       Right () -> False
 
+
+testIsolatedTestDocs :: IO Bool
+testIsolatedTestDocs =
+  Temp.withSystemTempDirectory "elm-dev-isolated-test-docs" $ \root -> do
+    writeElmApp root
+    Dir.createDirectoryIfMissing True (root FilePath.</> "src")
+    Dir.createDirectoryIfMissing True (root FilePath.</> "tests")
+    let path = root FilePath.</> "tests/Helper.elm"
+    BS.writeFile (root FilePath.</> "tests/Sibling.elm")
+      "module Sibling exposing (answer)\nanswer : Int\nanswer = 42\n"
+    BS.writeFile path "module Helper exposing (answer)\nimport Sibling\nanswer : Int\nanswer = Sibling.answer\n"
+    before <- FileCache.fileCacheStats
+    first <- TestRunner.docsIsolated root path
+    second <- TestRunner.docsIsolated root path
+    BS.writeFile path "module Helper exposing (answer)\nanswer : String\nanswer = \"updated\"\n"
+    changed <- TestRunner.docsIsolated root path
+    BS.writeFile path "module Helper exposing (answer)\nanswer : Int\nanswer = \"broken\"\n"
+    broken <- TestRunner.docsIsolated root path
+    after <- FileCache.fileCacheStats
+    let encoded result = case result of
+          Right docs -> Just (Builder.toLazyByteString (Encode.encodeUgly (Docs.encode docs)))
+          Left _ -> Nothing
+        valid result = case result of
+          Right docs -> Map.keys docs == [Name.fromChars "Helper"]
+          Left _ -> False
+        typeError = case broken of
+          Left (TestRunner.RunFailed problem) -> "TYPE MISMATCH" `List.isInfixOf` problem
+          _ -> False
+    pure (before == after && valid first && valid second && valid changed
+      && encoded first == encoded second && encoded first /= encoded changed && typeError)
+
+testIsolatedDocsResponseLimits :: IO Bool
+#ifdef mingw32_HOST_OS
+testIsolatedDocsResponseLimits = pure True
+#else
+testIsolatedDocsResponseLimits = do
+  results <- mapM (\body ->
+    withWorkerScript (unlines
+      [ "#!/bin/sh"
+      , "[ \"$1\" = \"__elm-dev-test-docs-worker\" ] || exit 40"
+      , "[ \"$MODE\" = \"memory\" ] || exit 41"
+      , "case \"$GHCRTS\" in *-M2048m*) ;; *) exit 42 ;; esac"
+      , body
+      ]) $ \worker -> TestRunner.docsIsolatedWith worker "/tmp/project" "/tmp/project/tests/Helper.elm")
+    [ "printf '%s' 'not json' > \"$3\""
+    , "printf '%s' '{\"Right\":\"not docs\"}' > \"$3\""
+    , "dd if=/dev/zero bs=1048576 count=9 of=\"$3\" 2>/dev/null"
+    , "exit 7"
+    ]
+  pure $ case results of
+    [Left (TestRunner.RunFailed malformed), Left (TestRunner.RunFailed invalidDocs),
+     Left (TestRunner.RunFailed oversized), Left (TestRunner.RunFailed exited)] ->
+      "Invalid test documentation response" `List.isInfixOf` malformed
+        && "Invalid documentation" `List.isInfixOf` invalidDocs
+        && "8 MiB" `List.isInfixOf` oversized
+        && "code 7" `List.isInfixOf` exited
+    _ -> False
+#endif
+
+testMcpDocsReuseSnapshot :: IO Bool
+testMcpDocsReuseSnapshot = do
+    (root, mainPath, _, state, projectCache) <- docsLifecycleProject "Main docs" "Other docs"
+    initial <- CompileState.compile state "test.docs.mcp-cache" projectCache []
+    -- A fresh, already-compiled module must be served from this snapshot,
+    -- rather than invoking compileFullAnalysis behind the freshness boundary.
+    let cachedDocs = emptyDocsModule (Name.fromChars "Main") "snapshot-only marker"
+    versions <- Versions.readVersions root
+    DocsSnapshot.publish root (Versions.fsVersion versions) (Client.flags projectCache)
+      (Map.singleton mainPath (Name.fromChars "Main", cachedDocs))
+    case List.find ((== "docs") . MCPProtocol.toolName) MCP.availableToolsForTests of
+      Nothing -> pure False
+      Just tool -> do
+        let request = MCPProtocol.call tool (KeyMap.fromList
+              [ ("dir", JSON.String (Text.pack root))
+              , ("queries", JSON.toJSON [JSON.object
+                  ["kind" JSON..= ("file" :: Text.Text), "file" JSON..= mainPath]])
+              ]) state (\_ -> pure ()) "test-docs-cache"
+        response <- request
+        writeFile mainPath (documentedWorkerElm "Main" "Main changed" False)
+        updated <- request
+        pure $ case (initial, response, updated) of
+          (Right _, MCPProtocol.ToolCallResponse [MCPProtocol.ToolResponseText _ body],
+           MCPProtocol.ToolCallResponse [MCPProtocol.ToolResponseText _ changedBody]) ->
+            "snapshot-only marker" `Text.isInfixOf` body
+              && "Main changed" `Text.isInfixOf` changedBody
+              && not ("snapshot-only marker" `Text.isInfixOf` changedBody)
+          _ -> False
 
 testMcpTestContextDocs :: IO Bool
 testMcpTestContextDocs =

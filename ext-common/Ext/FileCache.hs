@@ -5,6 +5,7 @@ module Ext.FileCache where
 
 import qualified Codec.Archive.Zip as Zip
 import qualified Control.Monad as Monad
+import qualified Control.Exception as Exception
 import qualified Data.Binary as Binary
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as B
@@ -81,6 +82,10 @@ lookup path = do
 
 insert :: FilePath -> BS.ByteString -> IO ()
 insert path value = do
+  -- Binary encoders/builders may hand us a deferred ByteString. Storing that
+  -- thunk retains its entire compiler graph until some future cache read.
+  -- A strict ByteString's constructor can only be produced after serialization.
+  _ <- Exception.evaluate value
   -- log $ "✍️ " ++ show path
   t <- currentTime
   H.insert fileCache path (t, value)

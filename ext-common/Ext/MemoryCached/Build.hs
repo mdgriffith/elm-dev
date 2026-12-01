@@ -65,6 +65,7 @@ import Prelude hiding (log)
 import Build (Module(..), Artifacts(..), CachedInterface(..), Root(..))
 
 import StandaloneInstances
+import qualified Control.Exception as Exception
 
 fromPathsMemoryCached :: Bool -> Maybe (STM.TVar (Map.Map Pkg.Name Client.PackageInfo)) -> CompileHelpers.CompilationFlags -> Reporting.Style -> FilePath -> Details.Details -> NE.List FilePath -> IO (Either Exit.BuildProblem Artifacts, Map.Map FilePath Client.FileInfo)
 fromPathsMemoryCached fullAnalysis _packages flags style root details paths = do
@@ -454,6 +455,12 @@ compile flags (Build.Env key root projectType _ buildID _ _) (Details.Local path
       let hoverIndex =
             Client.makeHoverIndex <$> CompileHelpers.typeAtOf canonical
       let name = Src.getName modul
+      -- Materialize derived cache values while their compilation inputs are
+      -- available. Leave hover inference lazy; it only needs the canonical AST
+      -- we intentionally retain, and can be expensive when no hover is requested.
+      Exception.evaluate (Ext.Dev.Warnings.forceWarnings combinedWarnings)
+      _ <- Exception.evaluate localizer
+      Exception.evaluate (maybe () Ext.Dev.Docs.forceModule docsMaybe)
       modifyMVar_ fileInfoVar (pure . Map.insert path (Client.FileInfo { Client.warnings = combinedWarnings, Client.moduleName = Just name, Client.docs = docsMaybe, Client.localizer = Just localizer, Client.canonicalAst = Just canonical, Client.hoverIndex = hoverIndex }))
       let iface = I.fromModule pkg canonical annotations
       let elmi = Stuff.elmi root name

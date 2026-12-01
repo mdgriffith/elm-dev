@@ -13,6 +13,9 @@ module Ext.Test.Runner
   , checkIsolated
   , checkIsolatedWith
   , checkWorkerMain
+  , docsIsolated
+  , docsIsolatedWith
+  , docsWorkerMain
   , workerMain
   ) where
 
@@ -28,6 +31,15 @@ import qualified Data.NonEmptyList as NE
 import qualified Data.Name as Name
 import qualified BackgroundWriter
 import qualified Elm.ModuleName as ModuleName
+import qualified Elm.Docs as Docs
+import qualified Ext.CompileProxy as CompileProxy
+import qualified Ext.CompileHelpers.Generic as CompileHelpers
+import qualified Watchtower.Live.Client as Client
+import qualified Json.Encode as Encode
+import qualified Json.Decode as Decode
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.ByteString.Builder as Builder
 import qualified Ext.CompileMode
 import qualified Ext.Test.Discover as Discover
 import qualified Ext.Test.Parse as Parse
@@ -250,14 +262,14 @@ runIsolatedWith executable mSeconds mGlobs mSeed mFuzz root =
     (WorkerRequest mSeconds mGlobs mSeed mFuzz root) decodeWorkerResponse
 
 
--- Serialize diagnostic and execution workers together. In particular, they must
+-- Serialize diagnostic, documentation and execution workers together. They must
 -- not regenerate the same test manifest while another worker is compiling it.
 {-# NOINLINE testWorkerLock #-}
 testWorkerLock :: MVar.MVar ()
 testWorkerLock = unsafePerformIO (MVar.newMVar ())
 
 
-launchWorker :: FilePath -> String -> WorkerRequest -> (FilePath -> IO (Either RunError a)) -> IO (Either RunError a)
+launchWorker :: JSON.ToJSON request => FilePath -> String -> request -> (FilePath -> IO (Either RunError a)) -> IO (Either RunError a)
 launchWorker executable command request decodeResponse =
   Exception.handle workerIOFailure $
   MVar.withMVar testWorkerLock $ \_ ->
@@ -268,9 +280,9 @@ launchWorker executable command request decodeResponse =
         stdoutPath = tempDir FP.</> "stdout"
         stderrPath = tempDir FP.</> "stderr"
         workerEnvironment =
-          setEnvironmentVariable "MODE" "disk" $
+          setEnvironmentVariable "MODE" (if command == "__elm-dev-test-docs-worker" then "memory" else "disk") $
           setEnvironmentVariable "GHCRTS"
-            (if command == "__elm-dev-test-check-worker" then "-M2048m -N2" else "-M1024m -N2") $
+            (if command == "__elm-dev-test-worker" then "-M1024m -N2" else "-M2048m -N2") $
             setEnvironmentVariable "NODE_OPTIONS" "--max-old-space-size=768" environment
     LBS.writeFile requestPath (JSON.encode request)
     exitCode <-
@@ -345,6 +357,61 @@ checkWorkerMain renderDiagnostics requestPath responsePath = do
                then ioError (userError (CompilerExit.toString (CompilerExit.reactorToReport problem)))
                else pure (Just rendered)
       LBS.writeFile responsePath (JSON.encode diagnostics)
+
+-- Documentation is test compilation too. Only the requested module's serialized
+-- docs cross this boundary, not FileInfo thunks or the test dependency graph.
+docsIsolated :: FilePath -> FilePath -> IO (Either RunError Docs.Documentation)
+docsIsolated root path = do
+  executable <- Env.getExecutablePath
+  docsIsolatedWith executable root path
+
+docsIsolatedWith :: FilePath -> FilePath -> FilePath -> IO (Either RunError Docs.Documentation)
+docsIsolatedWith executable root path = do
+  result <- Timeout.timeout (900 * 1000000) $
+    launchWorker executable "__elm-dev-test-docs-worker" (root, path) $ \responsePath -> do
+      response <- readWorkerResponse responsePath
+      pure $ case response of
+        Left message -> Left (RunFailed message)
+        Right bytes ->
+          case JSON.eitherDecodeStrict' bytes :: Either String (Either String Text.Text) of
+            Left message -> Left (RunFailed ("Invalid test documentation response: " ++ message))
+            Right (Left message) -> Left (RunFailed message)
+            Right (Right encoded) ->
+              case Decode.fromByteString Docs.decoder (Text.encodeUtf8 encoded) of
+                Left _ -> Left (RunFailed "Invalid documentation in test worker response")
+                Right docs -> Right docs
+  pure (maybe (Left (TimedOut 900)) id result)
+
+docsWorkerMain :: FilePath -> FilePath -> IO ()
+docsWorkerMain requestPath responsePath = do
+  requestBytes <- LBS.readFile requestPath
+  request <- either (ioError . userError) pure (JSON.eitherDecode requestBytes)
+  let (root, path) = request :: (FilePath, FilePath)
+      context = root FP.</> "elm-stuff/elm-dev-test"
+      flags = CompileHelpers.Flags CompileHelpers.Dev CompileHelpers.NoOutput CompileHelpers.DebuggerNone
+  Ext.CompileMode.setModeMemory
+  -- FileProxy's pure getMode is evaluated once. Choose memory before preparing
+  -- the persisted test manifest, rather than trying to switch modes afterward.
+  prepared <- TestCompile.prepare root [path]
+  response <- case prepared of
+    Left problem -> pure (Left problem)
+    Right () -> do
+      -- Full analysis is required even when disk artifacts are already warm.
+      -- This process-local memory cache dies with the worker.
+      (result, infos) <- CompileProxy.compileFullAnalysis context (NE.List path []) flags Nothing
+      case result of
+        Left problem -> pure (Left (CompilerExit.toString (CompilerExit.reactorToReport problem)))
+        Right _ -> do
+          entries <- mapM (\(file, fileInfo) -> do
+            canonical <- Dir.canonicalizePath file
+            pure (canonical, fileInfo)) (Map.toList infos)
+          canonical <- Dir.canonicalizePath path
+          pure $ case Map.lookup canonical (Map.fromList entries) of
+            Just fileInfo | Just name <- Client.moduleName fileInfo, Just docs <- Client.docs fileInfo ->
+              Right $ Text.decodeUtf8 $ LBS.toStrict $ Builder.toLazyByteString $
+                Encode.encodeUgly (Docs.encode (Map.singleton name docs))
+            _ -> Left ("Compilation succeeded but did not produce docs for " ++ path)
+  LBS.writeFile responsePath (JSON.encode (response :: Either String Text.Text))
 
 
 workerMain :: FilePath -> FilePath -> IO ()

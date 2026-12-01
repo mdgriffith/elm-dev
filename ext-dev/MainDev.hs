@@ -935,6 +935,8 @@ main = do
       Ext.Test.Runner.workerMain requestPath responsePath
     ["__elm-dev-test-check-worker", requestPath, responsePath] ->
       Ext.Test.Runner.checkWorkerMain LspHelpers.extractDiagnosticsFromReactorByFile requestPath responsePath
+    ["__elm-dev-test-docs-worker", requestPath, responsePath] ->
+      Ext.Test.Runner.docsWorkerMain requestPath responsePath
     _ -> commandMain
 
 
