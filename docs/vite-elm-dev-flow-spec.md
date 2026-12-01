@@ -123,29 +123,37 @@ advanced-debugger option. The CLI still selects debug mode via `--debug`; only
 the daemon path selects the advanced debugger injection. This is existing mode
 selection behavior, not a new CLI advanced-debugger implementation.
 
-The advanced debugger's injected Elm app explicitly exports to `window`, while
-the application exports to the private scope. Its runtime uses a global
-`__ELM_DEV_DEBUGGER__` singleton. These intentional globals are distinct from the
-application export scope.
+The advanced debugger UI is a separate Elm program. `Ext.Debug.Loader` executes
+its unmodified compiler IIFE once in its own private scope, retaining the UI
+export in the internal `window.__ELM_DEV_DEBUGGER_APP__` singleton. It does not
+export into `window.Elm` or share the application's hot registry. The public
+debugger registry remains `window.__ELM_DEV_DEBUGGER__`.
 
-**Known pre-existing advanced-debugger limitation:** the initial page and event
-handlers work, but repeated daemon/advanced updates fail with a duplicate
-`Elm.ElmDev.Debugger` global export. This was also reproduced with the previous
-`new Function` wrapper from `d12fe47a`. That repeated-update browser subtest is an
-explicit TODO, not a verified success. The runtime singleton guard runs *after*
-the injected UI bundle has already tried to export again. Furthermore, the
-injection uses the older six-argument `_Platform_initialize` contract and
-captures its view, while current hot reloading expects a mutable implementation
-record; its global hot registry is also separate from the application's private
-one. Merely guarding the duplicate export is insufficient. Repairing that
-debugger/HMR integration is intentionally not bundled into this representation
-change. No debugger/compiler source or non-Vite loader is changed.
+Previously the UI re-exported `Elm.ElmDev.Debugger` to `window` on every compile,
+causing duplicate-module errors before the application could reload. This also
+failed with the old string wrapper (`d12fe47a`), and was recorded as a TODO in
+the representation-only commit (`0915cd94`).
+
+The debugger runtime adapter now returns compiler-compatible initializers with
+hot-reload data and a mutable per-instance implementation record. Reloading
+replaces the view, update and subscriptions without rerunning init, replacing
+the app's debugger identity/history, or discarding port subscribers. Updates
+remain instrumented for the existing instance. Each new compiler scope also
+installs lazy profiling on its own VirtualDom kernel, using the page-wide
+registry's current-app context. The UI's own hot registry stays private and
+does not receive application reloads.
+
+The Vite reload protocol and separate non-Vite hot loader are unchanged. When
+upgrading from the old debugger runtime, restart any already-running daemon
+after rebuilding the compiler, then reload the page once: existing processes
+and pages deliberately retain their already-loaded compiler/debugger code.
 
 This representation inherits ES-module strictness in the outer function.
 Current compiler output is already strict; arbitrary third-party JavaScript
 that depends on sloppy-mode execution outside its own IIFE is not a supported
 compiler-output contract. Production wrapping, compiler selection, cache/error
-handling and the daemon's separate non-Vite hot loader are unchanged.
+handling and the daemon's separate non-Vite hot loader are unchanged by the
+representation change.
 
 ### Size verification
 
@@ -169,10 +177,16 @@ or performance benchmark. The browser fixture also reports old/new wrapped and
 served sizes for each compiler/debugger combination; its observation-only
 instrumentation is excluded from reported response bytes.
 
-Verification: the browser matrix reports 11 passing tests and one known-failing
-advanced-HMR TODO. Existing source-map tests (4), HMR harness tests (8), and
-production tests (18, including subtests) passed. This does not claim successful
-advanced-debugger state retention or a full repository test-suite run.
+The browser matrix also covers advanced-debugger `Browser.document`,
+`Browser.application`, multiple running instances of one module, and an instance initialized
+from the latest export after HMR. It checks stable debugger identities, model
+snapshots, event observers, lazy profiling, one UI initialization and no global
+debugger exports. Verification includes `stack build`, the browser matrix
+(18 passing tests, no TODO), source-map regressions (4), the existing HMR harness
+(8), and production regressions (18, including subtests). The standalone
+daemon WebSocket hot-loader path, debugger popout/time-travel interactions and
+older external kernel versions were not exercised. This is not a full
+repository test-suite run or a benchmark of the debugger UI.
 
 ## File Change Flow (Current)
 

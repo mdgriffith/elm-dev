@@ -8,7 +8,7 @@
     return;
   }
 
-    var runtimeVersion = "0.1.3-json-tree";
+    var runtimeVersion = "0.1.4-hmr";
 
   if (typeof console !== "undefined" && console.info) {
     console.info("[elm-dev][debugger] Elm Dev Debugger runtime loaded", runtimeVersion);
@@ -157,7 +157,7 @@
     var debuggerApp = null;
     var fallbackPanel = null;
 
-    installLazyProfiler(function () { return currentApp; });
+    elmDevInstallLazyProfiler(function () { return currentApp; });
 
     function publishToDebugger(event, store) {
       if (typeof event.id !== "number") {
@@ -224,7 +224,9 @@
       },
       createApp: createApp,
       runWithApp: runWithApp,
-      installLazyProfiler: function () { installLazyProfiler(function () { return currentApp; }); },
+      installLazyProfiler: function (install) {
+        (install || elmDevInstallLazyProfiler)(function () { return currentApp; });
+      },
       recordDebugLog: function (label, value, source) {
         if (currentApp && currentApp.recordDebugLog) {
           currentApp.recordDebugLog(label, value, source);
@@ -558,35 +560,9 @@
     return parts.slice(2).join(".");
   }
 
-  function installLazyProfiler(getCurrentApp) {
-    if (typeof _VirtualDom_thunk !== "function" || _VirtualDom_thunk.elmDevProfiled) return;
-
-    var originalThunk = _VirtualDom_thunk;
-
-    _VirtualDom_thunk = function (refs, thunk) {
-      var app = getCurrentApp && getCurrentApp();
-      var id = app && app.recordLazyOpportunity ? app.recordLazyOpportunity(refs) : null;
-      var rendered = false;
-
-      return originalThunk(refs, function () {
-        var start = now();
-        try {
-          return thunk();
-        } finally {
-          if (!rendered && app && app.recordLazyRender && id !== null) {
-            rendered = true;
-            app.recordLazyRender(id, now() - start);
-          }
-        }
-      });
-    };
-
-    _VirtualDom_thunk.elmDevProfiled = true;
-  }
-
   function startDebuggerApp(events) {
     if (typeof document === "undefined") return null;
-    if (!scope.Elm || !scope.Elm.ElmDev || !scope.Elm.ElmDev.Debugger) return null;
+    if (!scope.__ELM_DEV_DEBUGGER_APP__) return null;
 
     var host = document.getElementById("elm-dev-debugger-root");
     if (!host) {
@@ -607,7 +583,7 @@
       host.appendChild(mount);
     }
 
-    var app = scope.Elm.ElmDev.Debugger.init({ node: mount, flags: null });
+    var app = scope.__ELM_DEV_DEBUGGER_APP__.init({ node: mount, flags: null });
     var port = app.ports && app.ports.fromRuntime;
     if (!port || typeof port.send !== "function") return null;
 
@@ -895,38 +871,24 @@
 })();
 
 
-var _Debugger_element = F4(function (impl, flagDecoder, debugMetadata, args) {
-  var runtime = window.__ELM_DEV_DEBUGGER__;
-  var app = runtime && runtime.createApp
-    ? runtime.createApp("Browser.element", debugMetadata, args)
-    : null;
-
-  return _Platform_initialize(
-    flagDecoder,
-    args,
-    elmDevDebuggerField(impl, "init"),
-    elmDevDebuggerUpdate(elmDevDebuggerField(impl, "update"), app),
-    elmDevDebuggerField(impl, "subscriptions"),
-    function (sendToApp, initialModel) {
-      runtime && runtime.installLazyProfiler && runtime.installLazyProfiler();
-      var view = elmDevDebuggerField(impl, "view");
+var _Debugger_element = F3(function (impl, flagDecoder, debugMetadata) {
+  return elmDevDebuggerProgram("Browser.element", impl, flagDecoder, debugMetadata,
+    function (args, currentImpl, sendToApp, initialModel, app, platformInitialDraw) {
       var domNode = args && args["node"] ? args["node"] : _Debug_crash(0);
       var currNode = _VirtualDom_virtualize(domNode);
-
-      app && app.recordInit(initialModel, debugMetadata);
 
       return elmDevMakeAnimator(initialModel, function (model) {
         var start = elmDevNow();
         try {
           if (app && app.run) {
             app.run(function () {
-              var nextNode = view(model);
+              var nextNode = currentImpl.view(model);
               var patches = _VirtualDom_diff(currNode, nextNode);
               domNode = _VirtualDom_applyPatches(domNode, currNode, patches, sendToApp);
               currNode = nextNode;
             });
           } else {
-            var nextNode = view(model);
+            var nextNode = currentImpl.view(model);
             var patches = _VirtualDom_diff(currNode, nextNode);
             domNode = _VirtualDom_applyPatches(domNode, currNode, patches, sendToApp);
             currNode = nextNode;
@@ -934,34 +896,25 @@ var _Debugger_element = F4(function (impl, flagDecoder, debugMetadata, args) {
         } finally {
           app && app.recordRender(elmDevNow() - start);
         }
+      }, platformInitialDraw, function () {
+        if (typeof _VirtualDom_removeAllEventListeners === "function") {
+          _VirtualDom_removeAllEventListeners(domNode);
+        }
+        return domNode;
       });
     }
   );
 });
 
 
-var _Debugger_document = F4(function (impl, flagDecoder, debugMetadata, args) {
-  var runtime = window.__ELM_DEV_DEBUGGER__;
-  var app = runtime && runtime.createApp
-    ? runtime.createApp("Browser.document", debugMetadata, args)
-    : null;
-
-  return _Platform_initialize(
-    flagDecoder,
-    args,
-    elmDevDebuggerField(impl, "init"),
-    elmDevDebuggerUpdate(elmDevDebuggerField(impl, "update"), app),
-    elmDevDebuggerField(impl, "subscriptions"),
-    function (sendToApp, initialModel) {
-      runtime && runtime.installLazyProfiler && runtime.installLazyProfiler();
-      var setup = elmDevDebuggerField(impl, "setup");
+var _Debugger_document = F3(function (impl, flagDecoder, debugMetadata) {
+  return elmDevDebuggerProgram("Browser.document", impl, flagDecoder, debugMetadata,
+    function (args, currentImpl, sendToApp, initialModel, app, platformInitialDraw) {
+      var setup = currentImpl.setup;
       var divertHrefToApp = setup && setup(sendToApp);
-      var view = elmDevDebuggerField(impl, "view");
       var title = _VirtualDom_doc.title;
       var bodyNode = _VirtualDom_doc.body;
       var currNode = _VirtualDom_virtualize(bodyNode);
-
-      app && app.recordInit(initialModel, debugMetadata);
 
       return elmDevMakeAnimator(initialModel, function (model) {
         var start = elmDevNow();
@@ -969,7 +922,7 @@ var _Debugger_document = F4(function (impl, flagDecoder, debugMetadata, args) {
           if (app && app.run) {
             app.run(function () {
               _VirtualDom_divertHrefToApp = divertHrefToApp;
-              var doc = view(model);
+              var doc = currentImpl.view(model);
               var nextNode = _VirtualDom_node("body")(_List_Nil)(doc.__$body || doc.e || doc.body);
               var patches = _VirtualDom_diff(currNode, nextNode);
               bodyNode = _VirtualDom_applyPatches(bodyNode, currNode, patches, sendToApp);
@@ -982,7 +935,7 @@ var _Debugger_document = F4(function (impl, flagDecoder, debugMetadata, args) {
             });
           } else {
             _VirtualDom_divertHrefToApp = divertHrefToApp;
-            var doc = view(model);
+            var doc = currentImpl.view(model);
             var nextNode = _VirtualDom_node("body")(_List_Nil)(doc.__$body || doc.e || doc.body);
             var patches = _VirtualDom_diff(currNode, nextNode);
             bodyNode = _VirtualDom_applyPatches(bodyNode, currNode, patches, sendToApp);
@@ -997,16 +950,110 @@ var _Debugger_document = F4(function (impl, flagDecoder, debugMetadata, args) {
           _VirtualDom_divertHrefToApp = 0;
           app && app.recordRender(elmDevNow() - start);
         }
+      }, platformInitialDraw, function () {
+        if (typeof _VirtualDom_removeAllEventListeners === "function") {
+          _VirtualDom_removeAllEventListeners(bodyNode);
+        }
+        if (currentImpl.shutdown) currentImpl.shutdown();
+        return bodyNode;
       });
     }
   );
 });
 
 
-function elmDevMakeAnimator(initialModel, draw) {
+function elmDevDebuggerProgram(kind, impl, flagDecoder, debugMetadata, buildStepper) {
+  var init = function (args) {
+    var runtime = window.__ELM_DEV_DEBUGGER__;
+    var app = runtime && runtime.createApp
+      ? runtime.createApp(kind, debugMetadata, args)
+      : null;
+    // The platform mutates this per-instance record on hot reload. Both the
+    // stepper and the update path must read it, rather than capturing old views.
+    var currentImpl = elmDevDebuggerImpl(impl, app);
+    var running = _Platform_initialize(
+      flagDecoder, args, currentImpl.init, currentImpl.update, currentImpl.subscriptions,
+      function (sendToApp, initialModel, platformInitialDraw) {
+        runtime && runtime.installLazyProfiler && runtime.installLazyProfiler(elmDevInstallLazyProfiler);
+        // Build/virtualize the application view before recordInit mounts the UI.
+        var stepper = buildStepper(args, currentImpl, sendToApp, initialModel, app, platformInitialDraw);
+        app && app.recordInit(initialModel, debugMetadata);
+        return stepper;
+      },
+      currentImpl
+    );
+
+    // New implementations belong to the new compiler scope, but observations
+    // still belong to this running instance. Re-wrap updates without creating
+    // another registry entry, running init, or losing port subscribers/history.
+    var hotReload = running.hotReload;
+    if (hotReload) {
+      running.hotReload = function (data) {
+        if (runtime && runtime.installLazyProfiler && data.elmDevInstallLazyProfiler) {
+          runtime.installLazyProfiler(data.elmDevInstallLazyProfiler);
+        }
+        hotReload({
+          impl: elmDevDebuggerImpl(data.impl, app),
+          platform_effectManagers: data.platform_effectManagers,
+          scheduler_enqueue: data.scheduler_enqueue
+        });
+      };
+    }
+    return running;
+  };
+  init.hotReloadData = {
+    impl: impl,
+    platform_effectManagers: _Platform_effectManagers,
+    scheduler_enqueue: _Scheduler_enqueue,
+    elmDevInstallLazyProfiler: elmDevInstallLazyProfiler
+  };
+  return init;
+}
+
+
+function elmDevDebuggerImpl(impl, app) {
+  return {
+    init: elmDevDebuggerField(impl, "init"),
+    update: elmDevDebuggerUpdate(elmDevDebuggerField(impl, "update"), app),
+    subscriptions: elmDevDebuggerField(impl, "subscriptions"),
+    view: elmDevDebuggerField(impl, "view"),
+    setup: elmDevDebuggerField(impl, "setup"),
+    shutdown: elmDevDebuggerField(impl, "shutdown")
+  };
+}
+
+
+// The registry is page-wide, but each compilation has its own VirtualDom kernel.
+// Supply the new scope's installer during HMR rather than re-patching the first
+// compilation's thunk and silently losing profiling for new views.
+function elmDevInstallLazyProfiler(getCurrentApp) {
+  if (typeof _VirtualDom_thunk !== "function" || _VirtualDom_thunk.elmDevProfiled) return;
+  var originalThunk = _VirtualDom_thunk;
+  _VirtualDom_thunk = function (refs, thunk) {
+    var app = getCurrentApp && getCurrentApp();
+    var id = app && app.recordLazyOpportunity ? app.recordLazyOpportunity(refs) : null;
+    var rendered = false;
+    return originalThunk(refs, function () {
+      var start = elmDevNow();
+      try {
+        return thunk();
+      } finally {
+        if (!rendered && app && app.recordLazyRender && id !== null) {
+          rendered = true;
+          app.recordLazyRender(id, elmDevNow() - start);
+        }
+      }
+    });
+  };
+  _VirtualDom_thunk.elmDevProfiled = true;
+}
+
+
+function elmDevMakeAnimator(initialModel, draw, platformInitialDraw, shutdown) {
   if (_Browser_makeAnimator.length === 1) {
     var stepper = _Browser_makeAnimator(draw);
-    stepper(initialModel);
+    stepper.shutdown = shutdown;
+    if (!platformInitialDraw) stepper(initialModel, true);
     return stepper;
   }
 

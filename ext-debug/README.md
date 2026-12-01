@@ -16,6 +16,27 @@ The debugger should expose a small browser-side API for tools and AI agents that
 
 Multiple Elm applications can run on the same page, so `window.__ELM_DEV_DEBUGGER__` should act as a registry of app instances.
 
+### Hot updates
+
+The UI bundle runs once in a private export scope. Its internal export is kept
+in `window.__ELM_DEV_DEBUGGER_APP__`; it does not add `ElmDev.Debugger` to the
+application's `window.Elm` or hot registry.
+
+Application hot updates retain the running instance's model, ports, debugger
+identity, observers and history. The adapter provides the compiler's
+`init.hotReloadData` contract, reads views from a mutable per-instance
+implementation record, and instruments replacement updates for the same
+debugger instance. New compiler scopes install their own lazy-profiler hook.
+Neither application init commands nor debugger UI init rerun during HMR.
+
+Run the actual-compiler browser regressions with
+`node --test apps/elm-dev/tests/development-wrapper.test.mjs`. The advanced cases
+cover element/document/application programs, multiple instances and an instance
+created from a hot-updated export. They use isolated real daemons and a CSP
+without `unsafe-eval`. When upgrading, restart any already-running daemon after
+rebuilding the compiler and reload existing pages once; HMR deliberately does
+not replace an already-initialized debugger singleton.
+
 ### Registry
 
 ```ts

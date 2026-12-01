@@ -25,33 +25,52 @@ const elmJson = {
     'test-dependencies': { direct: {}, indirect: {} },
 };
 
-function source(revision) {
+function source(revision, program = 'element') {
     return `port module Main exposing (main)
 import Browser
 import Html exposing (button, div, text)
-import Html.Attributes exposing (id)
+import Html.Attributes exposing (class)
 import Html.Events exposing (onClick)
+import Html.Lazy
 port outgoing : String -> Cmd msg
-type Msg = Increment
+type Msg = Increment | NoOp
 main : Program () Int Msg
 main =
-    Browser.element
-        { init = \\_ -> ( 0, outgoing "init" )
+    Browser.${program}
+        { init = \\${program === 'application' ? '_ _ _' : '_'} -> ( 0, outgoing "init" )
         , subscriptions = \\_ -> Sub.none
-        , update = \\Increment n -> ( n + ${revision}, outgoing (String.fromInt (n + ${revision})) )
-        , view = \\n -> div []
-            [ button [ id "elm-button", onClick Increment ] [ text "increment" ]
-            , div [ id "value" ] [ text ("revision-${revision}:" ++ String.fromInt n ++ ":雪 \\"quoted\\" \\\\ path") ]
-            ]
+        , update = update
+        , view = ${program === 'element' ? '\\n -> Html.Lazy.lazy view n' : `\\n -> { title = "revision-${revision}", body = [ Html.Lazy.lazy view n ] }`}
+        ${program === 'application' ? ', onUrlRequest = \\_ -> NoOp\n        , onUrlChange = \\_ -> NoOp' : ''}
         }
+
+update msg n =
+    case msg of
+        Increment ->
+            ( n + ${revision}, outgoing (String.fromInt (n + ${revision})) )
+
+        NoOp ->
+            ( n, Cmd.none )
+
+view n =
+    div []
+        [ button [ class "elm-button", onClick Increment ] [ text "increment" ]
+        , div [ class "value" ] [ text ("revision-${revision}:" ++ String.fromInt n ++ ":雪 \\"quoted\\" \\\\ path") ]
+        ]
 `;
 }
 
 // Real compiler + real daemon (when requested), never fake compiler fixtures.
 // Requires elm-dev on PATH and Playwright Chromium installed in this app.
-for (const useDevServer of [false, true]) {
-    for (const variant of ['dev', 'debug', 'advanced']) {
-        test(`direct development wrapper: ${useDevServer ? 'daemon' : 'CLI'}/${variant}`,
+const cases = [false, true].flatMap(useDevServer =>
+    ['dev', 'debug', 'advanced'].map(variant => ({ useDevServer, variant, program: 'element' })));
+cases.push(
+    { useDevServer: true, variant: 'advanced', program: 'document' },
+    { useDevServer: true, variant: 'advanced', program: 'application' },
+    { useDevServer: true, variant: 'advanced', program: 'element', multiple: true },
+);
+for (const { useDevServer, variant, program, multiple = false } of cases) {
+        test(`direct development wrapper: ${useDevServer ? 'daemon' : 'CLI'}/${variant}/${program}${multiple ? '/two instances' : ''}`,
             { timeout: 180000 }, async (t) => {
                 const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'elm-vite-wrapper-')));
                 let vite;
@@ -91,7 +110,7 @@ for (const useDevServer of [false, true]) {
                 await mkdir(path.join(root, 'src'));
                 await writeFile(path.join(root, 'elm.json'), JSON.stringify(elmJson));
                 const entry = path.join(root, 'src', 'Main.elm');
-                await writeFile(entry, source(1));
+                await writeFile(entry, source(1, program));
                 await writeFile(path.join(root, 'index.html'), `<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="script-src 'self'">
 <div id="mount"></div><script type="module" src="/src/main.js"></script>`);
@@ -101,6 +120,16 @@ window.boots = (window.boots || 0) + 1;
 window.messages = [];
 window.app = Main.init({ node: document.getElementById('mount') });
 window.app.ports.outgoing.subscribe(message => window.messages.push(message));
+${multiple ? `
+const host = document.createElement('section');
+host.id = 'secondary';
+const mount = document.createElement('div');
+host.appendChild(mount);
+document.body.appendChild(host);
+window.secondary = Main.init({ node: mount });
+window.secondaryMessages = [];
+window.secondary.ports.outgoing.subscribe(message => window.secondaryMessages.push(message));
+` : ''}
 `);
                 const plugin = elmDevPlugin({
                     useDevServer, mode: variant === 'dev' ? 'dev' : 'debug',
@@ -144,10 +173,15 @@ window.app.ports.outgoing.subscribe(message => window.messages.push(message));
                     if (response.status() >= 500) t.diagnostic(await response.text());
                 });
                 await page.goto(origin);
-                await page.waitForFunction(() => document.querySelector('#value')?.textContent.startsWith('revision-1:0:'));
+                await page.waitForFunction(() => document.querySelector('.value')?.textContent.startsWith('revision-1:0:'));
                 await page.waitForFunction(() => window.messages.includes('init'));
-                await page.click('#elm-button');
-                await page.waitForFunction(() => document.querySelector('#value')?.textContent.startsWith('revision-1:1:'));
+                await page.locator('.elm-button').first().click();
+                await page.waitForFunction(() => document.querySelector('.value')?.textContent.startsWith('revision-1:1:'));
+                if (multiple) {
+                    await page.click('#secondary .elm-button');
+                    await page.click('#secondary .elm-button');
+                    await page.waitForFunction(() => document.querySelector('#secondary .value')?.textContent.startsWith('revision-1:2:'));
+                }
                 const initial = await page.evaluate(() => ({
                     boots: window.boots, messages: window.messages,
                     exports: window.exports[0] === window.scopes[0].Elm.Main,
@@ -170,27 +204,45 @@ window.app.ports.outgoing.subscribe(message => window.messages.push(message));
                 }
                 if (initial.debugger) {
                     assert.equal(initial.debuggerRoots, 1);
-                    assert.equal(initial.debuggerApps, 1);
+                    assert.equal(initial.debuggerApps, multiple ? 2 : 1);
                 }
-                await page.evaluate(() => { window.initialDebugger = window.__ELM_DEV_DEBUGGER__; });
+                await page.evaluate(() => {
+                    window.initialDebugger = window.__ELM_DEV_DEBUGGER__;
+                    window.initialDebuggerUi = window.__ELM_DEV_DEBUGGER_APP__;
+                    window.initialAppIds = window.initialDebugger?.listApps().map(app => app.id);
+                    window.observations = [];
+                    if (window.initialDebugger) {
+                        for (const id of window.initialAppIds) {
+                            window.initialDebugger.getApp(id).listen(event => window.observations.push({ id, type: event.type }));
+                        }
+                    }
+                });
                 assert.deepEqual(errors, []);
 
-                await t.test('repeated updates retain state and use fresh scopes', {
-                    todo: useDevServer && variant === 'advanced'
-                        ? 'Pre-existing advanced debugger duplicate global export; also reproduced with the previous new Function wrapper'
-                        : false,
-                }, async () => {
+                await t.test('repeated updates retain state and use fresh scopes', async () => {
                     let count = 1;
+                    let secondaryCount = 2;
                     for (const revision of [2, 3]) {
-                        await writeFile(entry, source(revision));
+                        await writeFile(entry, source(revision, program));
                         await page.waitForFunction(({ revision, count }) =>
-                            document.querySelector('#value')?.textContent.startsWith(`revision-${revision}:${count}:`),
+                            document.querySelector('.value')?.textContent.startsWith(`revision-${revision}:${count}:`),
                         { revision, count }, { timeout: 15000 });
-                        await page.click('#elm-button');
+                        if (program !== 'element') assert.equal(await page.title(), `revision-${revision}`);
+                        await page.locator('.elm-button').first().click();
                         count += revision;
                         await page.waitForFunction(({ revision, count }) =>
-                            document.querySelector('#value')?.textContent.startsWith(`revision-${revision}:${count}:`),
+                            document.querySelector('.value')?.textContent.startsWith(`revision-${revision}:${count}:`),
                         { revision, count });
+                        if (multiple) {
+                            await page.waitForFunction(({ revision, secondaryCount }) =>
+                                document.querySelector('#secondary .value')?.textContent.startsWith(`revision-${revision}:${secondaryCount}:`),
+                            { revision, secondaryCount });
+                            await page.click('#secondary .elm-button');
+                            secondaryCount += revision;
+                            await page.waitForFunction(({ revision, secondaryCount }) =>
+                                document.querySelector('#secondary .value')?.textContent.startsWith(`revision-${revision}:${secondaryCount}:`),
+                            { revision, secondaryCount });
+                        }
                         const state = await page.evaluate(() => ({
                             boots: window.boots, messages: window.messages,
                             scopes: window.scopes.length,
@@ -201,6 +253,16 @@ window.app.ports.outgoing.subscribe(message => window.messages.push(message));
                             debugger: window.initialDebugger === window.__ELM_DEV_DEBUGGER__,
                             debuggerRoots: document.querySelectorAll('#elm-dev-debugger-root').length,
                             debuggerApps: window.__ELM_DEV_DEBUGGER__?.listApps().length,
+                            debuggerUi: window.initialDebuggerUi === window.__ELM_DEV_DEBUGGER_APP__,
+                            appIds: window.__ELM_DEV_DEBUGGER__?.listApps().map(app => app.id),
+                            initialAppIds: window.initialAppIds,
+                            snapshots: window.__ELM_DEV_DEBUGGER__?.listApps().map(app => ({
+                                messages: app.messageCount,
+                                model: window.__ELM_DEV_DEBUGGER__.getApp(app.id).latest().model,
+                                observedUpdates: window.observations.filter(event => event.id === app.id && event.type === 'update').length,
+                            })),
+                            initializations: window.__ELM_DEV_DEBUGGER__?.events.filter(event => event.type === 'init').length,
+                            globalModules: Object.keys(window.Elm),
                         }));
                         assert.equal(state.boots, 1, 'No page reload or importer reinitialization');
                         assert.equal(state.scopes, revision, 'Exactly one evaluation per update');
@@ -211,7 +273,71 @@ window.app.ports.outgoing.subscribe(message => window.messages.push(message));
                         assert.equal(state.debugger, true);
                         assert.equal(state.debuggerRoots, initial.debuggerRoots);
                         assert.equal(state.debuggerApps, initial.debuggerApps);
+                        assert.equal(state.debuggerUi, true);
+                        if (initial.debugger) {
+                            // Lazy snapshots publish on the next animation frame.
+                            // Every compilation introduces a fresh view function,
+                            // so it must add a profiled function to each live app.
+                            await page.waitForFunction(revision =>
+                                window.__ELM_DEV_DEBUGGER__.listApps().every(app =>
+                                    window.__ELM_DEV_DEBUGGER__.getApp(app.id).latest().lazy.length === revision),
+                            revision);
+                            assert.deepEqual(state.appIds, state.initialAppIds, 'Registry identities survive HMR');
+                            assert.equal(state.initializations, multiple ? 2 : 1);
+                            assert.deepEqual(state.globalModules, ['Main'], 'Debugger UI must not pollute application exports');
+                            assert.deepEqual(state.snapshots[0], {
+                                messages: revision, model: { kind: 'number', value: String(count) },
+                                observedUpdates: revision - 1,
+                            });
+                            if (multiple) {
+                                assert.deepEqual(state.snapshots[1], {
+                                    messages: revision + 1, model: { kind: 'number', value: String(secondaryCount) },
+                                    observedUpdates: revision - 1,
+                                });
+                            }
+                        }
                         assert.deepEqual(state.messages, revision === 2 ? ['init', '1', '3'] : ['init', '1', '3', '6']);
+                    }
+                    if (initial.debugger) {
+                        const debuggerUi = page.locator('#elm-dev-debugger-root');
+                        await debuggerUi.getByRole('button').click();
+                        // Timeline buttons include an event-number prefix.
+                        await debuggerUi.getByRole('button', { name: /Increment/ }).first().waitFor();
+                        await debuggerUi.getByRole('button', { name: 'Minimize', exact: true }).click();
+                    }
+                    if (multiple) {
+                        await page.evaluate(() => {
+                            const host = document.createElement('section');
+                            host.id = 'late';
+                            const mount = document.createElement('div');
+                            host.appendChild(mount);
+                            document.body.appendChild(host);
+                            window.late = window.Elm.Main.init({ node: mount });
+                            window.lateMessages = [];
+                            window.late.ports.outgoing.subscribe(message => window.lateMessages.push(message));
+                        });
+                        await page.waitForFunction(() => window.lateMessages.includes('init'));
+                        await writeFile(entry, source(4, program));
+                        await page.waitForFunction(() =>
+                            document.querySelector('.value')?.textContent.startsWith('revision-4:6:')
+                            && document.querySelector('#secondary .value')?.textContent.startsWith('revision-4:7:')
+                            && document.querySelector('#late .value')?.textContent.startsWith('revision-4:0:'));
+                        await page.click('#late .elm-button');
+                        await page.waitForFunction(() => document.querySelector('#late .value')?.textContent.startsWith('revision-4:4:'));
+                        const lateState = await page.evaluate(() => ({
+                            boots: window.boots,
+                            instances: window.Elm.hot.x.length,
+                            apps: window.__ELM_DEV_DEBUGGER__.listApps().length,
+                            inits: window.__ELM_DEV_DEBUGGER__.events.filter(event => event.type === 'init').length,
+                            roots: document.querySelectorAll('#elm-dev-debugger-root').length,
+                            sameUi: window.initialDebuggerUi === window.__ELM_DEV_DEBUGGER_APP__,
+                            scopes: window.scopes.length,
+                            messages: window.lateMessages,
+                        }));
+                        assert.deepEqual(lateState, {
+                            boots: 1, instances: 3, apps: 3, inits: 3, roots: 1,
+                            sameUi: true, scopes: 4, messages: ['init', '4'],
+                        });
                     }
                     assert.deepEqual(errors, []);
                 });
@@ -271,5 +397,4 @@ window.app.ports.outgoing.subscribe(message => window.messages.push(message));
                     servedModule: bytes(served.replace(observe, '')), overhead,
                 }));
             });
-    }
 }
