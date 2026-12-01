@@ -100,7 +100,9 @@ if (args[0] === 'dev') {
                     const body = await response.text();
                     assert.equal(response.status, 200, body);
                     assert.match(body, /compiled-fixture/);
-                    assert.match(body, /new Function\(__elmCode\)/);
+                    assert.doesNotMatch(body, /new Function|eval\(|__elmCode/);
+                    assert.ok(body.includes(compiledJs), 'Compiled program must be embedded verbatim');
+                    assert.match(body, /\}\)\.call\(__elmScope\)/);
                     assert.match(body, /window\.Elm\.hot\.reload\(__elmScope\)/);
                     assert.match(body, /import\.meta\.hot\.accept/);
                     assert.match(body, /export default/);

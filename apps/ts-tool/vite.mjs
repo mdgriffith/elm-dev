@@ -113,11 +113,13 @@ async function discoverDevServer() {
 
 function wrapCompiledElmCode(id, code) {
     const elmModuleName = guessElmModuleName(id);
-    const codeLiteral = JSON.stringify(code);
     const wrappedCode = `
-const __elmCode = ${codeLiteral};
 const __elmScope = {};
-new Function(__elmCode).call(__elmScope);
+// The compiler's strict IIFE receives this scope via its outer \`this\`.
+// Use an ordinary function: module-level \`this\` (or an arrow) is undefined.
+(function () {
+${code}
+}).call(__elmScope);
 
 const __elmExport = __elmScope.Elm && __elmScope.Elm["${elmModuleName}"] ? __elmScope.Elm["${elmModuleName}"] : undefined;
 

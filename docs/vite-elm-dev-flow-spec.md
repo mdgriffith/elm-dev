@@ -78,6 +78,102 @@ Run the focused real-server regression with
 `node --test scripts/test-vite-sourcemaps.mjs`. It uses local fake compiler/daemon
 fixtures rather than a compiler build or external service.
 
+## Development JavaScript Representation
+
+The previous development wrapper encoded the complete compiled program with
+`JSON.stringify`, then executed that string with `new Function`. Escaped
+newlines, quotes, and backslashes increase the module response size. A measured
+Lore program contained 11.90 MB of compiled JavaScript but required 13.94 MB
+after wrapping and string encoding, even with source maps disabled.
+
+The development wrapper now embeds compiled JavaScript directly as executable
+content inside an ordinary function called with a fresh private export scope:
+
+```js
+const __elmScope = {};
+(function () {
+    // Verbatim compiled JavaScript
+}).call(__elmScope);
+```
+
+The compiler emits `(function(scope){ 'use strict'; ... }(this));`.
+Its outer `this` becomes the private scope; its runtime already executes in
+strict mode. Module-level `this` or an arrow function would instead pass
+`undefined`. Keeping the compiler's IIFE intact also isolates compiler locals
+from the module's export/reload bindings. No whole-program quoting, `eval`, or
+`new Function` is added by the Vite wrapper. Compiler runtime comments may still
+mention `new Function`; the separate non-Vite hot loader still uses it.
+
+Each hot update must create a fresh scope and pass it to the existing reload
+mechanism. Preserve initial loading, module exports, HMR state retention, and
+standard and advanced debugger behavior across CLI and daemon compilation.
+Keep the explicit empty source map described above.
+
+Run `node --test apps/elm-dev/tests/development-wrapper.test.mjs` with `elm-dev`
+on PATH and the app's Playwright Chromium installed. This uses actual compiler
+output and real Vite HMR, not fake compiler fixtures. It checks initial exports,
+Elm state and port subscriptions, changed event handlers over two updates,
+fresh scopes, stable initialization counts, empty maps, and byte overhead.
+The fixture runs under `script-src 'self'` (no `unsafe-eval`). Daemon cases use
+an isolated `ELM_DEV_HOME`, reuse the installed package cache, and stop their own
+daemon before deleting fixtures; they assert that compilation actually used
+the daemon rather than silently falling back to CLI.
+It exercises CLI and daemon paths in development and debug modes, including the
+advanced-debugger option. The CLI still selects debug mode via `--debug`; only
+the daemon path selects the advanced debugger injection. This is existing mode
+selection behavior, not a new CLI advanced-debugger implementation.
+
+The advanced debugger's injected Elm app explicitly exports to `window`, while
+the application exports to the private scope. Its runtime uses a global
+`__ELM_DEV_DEBUGGER__` singleton. These intentional globals are distinct from the
+application export scope.
+
+**Known pre-existing advanced-debugger limitation:** the initial page and event
+handlers work, but repeated daemon/advanced updates fail with a duplicate
+`Elm.ElmDev.Debugger` global export. This was also reproduced with the previous
+`new Function` wrapper from `d12fe47a`. That repeated-update browser subtest is an
+explicit TODO, not a verified success. The runtime singleton guard runs *after*
+the injected UI bundle has already tried to export again. Furthermore, the
+injection uses the older six-argument `_Platform_initialize` contract and
+captures its view, while current hot reloading expects a mutable implementation
+record; its global hot registry is also separate from the application's private
+one. Merely guarding the duplicate export is insufficient. Repairing that
+debugger/HMR integration is intentionally not bundled into this representation
+change. No debugger/compiler source or non-Vite loader is changed.
+
+This representation inherits ES-module strictness in the outer function.
+Current compiler output is already strict; arbitrary third-party JavaScript
+that depends on sloppy-mode execution outside its own IIFE is not a supported
+compiler-output contract. Production wrapping, compiler selection, cache/error
+handling and the daemon's separate non-Vite hot loader are unchanged.
+
+### Size verification
+
+Measured with the local Lore `app/src/app/Main.elm`, compiled using
+`elm-dev make --optimize`, and Vite 6 serving both wrappers with the explicit
+empty map. Both wrappers consumed exactly the same actual compiler output;
+the previous wrapper was loaded from `d12fe47a`. These are uncompressed UTF-8 bytes:
+
+| Representation | Bytes |
+| --- | ---: |
+| Compiled program | 11,901,771 |
+| Previous wrapped module | 13,942,997 |
+| Previous Vite response | 13,943,132 |
+| Direct wrapped module | 11,902,463 |
+| Direct Vite response | 11,902,597 |
+
+The direct wrapper adds 692 bytes, instead of 2,041,226 bytes.
+The served response shrank by 2,040,535 bytes (14.6%). Neither response contained
+a source-map directive. This is a response-size measurement, not a Lore browser
+or performance benchmark. The browser fixture also reports old/new wrapped and
+served sizes for each compiler/debugger combination; its observation-only
+instrumentation is excluded from reported response bytes.
+
+Verification: the browser matrix reports 11 passing tests and one known-failing
+advanced-HMR TODO. Existing source-map tests (4), HMR harness tests (8), and
+production tests (18, including subtests) passed. This does not claim successful
+advanced-debugger state retention or a full repository test-suite run.
+
 ## File Change Flow (Current)
 
 ```mermaid
