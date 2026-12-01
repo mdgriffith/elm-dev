@@ -131,11 +131,28 @@ toSub stores options model sub =
     Listen.toSubscription options sub
 
 
-toCmd : App.Stores.Stores -> App.CmdOptions Msg -> Model -> Effect.Effect (App.Msg Msg) -> Cmd (App.Msg Msg)
+toCmd : App.Stores.Stores -> App.CmdOptions Msg -> Model -> Effect.Effect (App.Msg Msg) -> ( Model, Cmd (App.Msg Msg) )
 toCmd stores options model effect =
-    Effect.toCmd options httpTarget effect
+    case effect of
+        Effect.Batch effects ->
+            let
+                step nextEffect ( currentModel, commands ) =
+                    let
+                        ( nextModel, command ) =
+                            toCmd stores options currentModel nextEffect
+                    in
+                    ( nextModel, command :: commands )
+
+                ( finalModel, reversedCommands ) =
+                    List.foldl step ( model, [] ) effects
+            in
+            ( finalModel, Cmd.batch (List.reverse reversedCommands) )
+
+        _ ->
+            ( model, Effect.toCmd options httpTarget effect )
 
 
+httpTarget : Effect.UrlBase -> { headers : List Effect.Header, urlBase : String }
 httpTarget urlBase =
     case urlBase of
         Effect.UrlApi ->

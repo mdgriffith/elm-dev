@@ -4,6 +4,8 @@ Elm Dev is a version of the Elm compiler that is made to support editing tools.
 
 For generated applications, see [behavioral specs](docs/behavioral-specs.md) for
 interaction-list tests, virtual time, and application-owned data adapters.
+See [stateful effect interpretation](docs/stateful-effects.md) for the new
+`toCmd` return type, migration instructions, and root-message callbacks.
 
 Not to be confused with Elm itself which lives here: https://elm-lang.org/
 

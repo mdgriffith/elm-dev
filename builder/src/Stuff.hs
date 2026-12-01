@@ -20,6 +20,8 @@ module Stuff
   where
 
 
+import qualified Control.Concurrent as Concurrent
+import qualified Control.Exception as Exception
 import qualified System.Directory as Dir
 import qualified System.Environment as Env
 import qualified System.FileLock as Lock
@@ -129,7 +131,17 @@ withRootLock root work =
 
 withRegistryLock :: PackageCache -> IO a -> IO a
 withRegistryLock (PackageCache dir) work =
-  Lock.withFileLock (dir </> "lock") Lock.Exclusive (\_ -> work)
+  -- A blocking flock freezes the entire non-threaded RTS. Another Haskell
+  -- thread may own this lock, so it must remain able to run and release it.
+  -- bracket masks the successful acquisition until its release is installed,
+  -- while threadDelay keeps waiting interruptible.
+  Exception.bracket acquire Lock.unlockFile (\_ -> work)
+  where
+    acquire = do
+      maybeLock <- Lock.tryLockFile (dir </> "lock") Lock.Exclusive
+      case maybeLock of
+        Just lock -> pure lock
+        Nothing -> Concurrent.threadDelay 10000 >> acquire
 
 
 

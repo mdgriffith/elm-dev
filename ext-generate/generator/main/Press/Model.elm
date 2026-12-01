@@ -256,7 +256,10 @@ toConfig configType =
                     , Type.var "model"
                     , effectWith appMsg
                     ]
-                    (Gen.Platform.Cmd.annotation_.cmd appMsg)
+                    (Type.tuple
+                        (Type.var "model")
+                        (Gen.Platform.Cmd.annotation_.cmd appMsg)
+                    )
               )
             , ( [ SubscriptionConfig ]
               , "toSub"

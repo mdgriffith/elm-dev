@@ -1,7 +1,7 @@
 var __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports);
 
 // dist/interactive-generate.js
-var require_interactive_generate = __commonJS((exports) => {
+var require_interactive_generate = __commonJS(function(exports) {
   (function(scope) {
     function F(arity, fun, wrapper) {
       wrapper.a = arity;
@@ -437,8 +437,7 @@ But the branch that handles it says:
       return "on lines " + region.z.ae + " through " + region.aT.ae;
     }
     function _Utils_eq(x, y) {
-      for (var pair, stack = [], isEqual = _Utils_eqHelp(x, y, 0, stack);isEqual && (pair = stack.pop()); isEqual = _Utils_eqHelp(pair.a, pair.b, 0, stack)) {
-      }
+      for (var pair, stack = [], isEqual = _Utils_eqHelp(x, y, 0, stack);isEqual && (pair = stack.pop()); isEqual = _Utils_eqHelp(pair.a, pair.b, 0, stack)) {}
       return isEqual;
     }
     function _Utils_eqHelp(x, y, depth, stack) {
@@ -475,8 +474,7 @@ But the branch that handles it says:
       if (typeof x.$ === "undefined") {
         return (ord = _Utils_cmp(x.a, y.a)) ? ord : (ord = _Utils_cmp(x.b, y.b)) ? ord : _Utils_cmp(x.c, y.c);
       }
-      for (;x.b && y.b && !(ord = _Utils_cmp(x.a, y.a)); x = x.b, y = y.b) {
-      }
+      for (;x.b && y.b && !(ord = _Utils_cmp(x.a, y.a)); x = x.b, y = y.b) {}
       return ord || (x.b ? 1 : y.b ? -1 : 0);
     }
     var _Utils_lt = F2(function(a, b) {
@@ -1361,8 +1359,7 @@ But the branch that handles it says:
     }
     var _Platform_worker = F4(function(impl, flagDecoder, debugMetadata, args) {
       return _Platform_initialize(flagDecoder, args, impl.J, impl.aJ, impl.bk, function() {
-        return function() {
-        };
+        return function() {};
       });
     });
     function _Platform_initialize(flagDecoder, args, init, update, subscriptions, stepperBuilder) {
@@ -2863,10 +2860,10 @@ But the branch that handles it says:
       return $elm$json$Json$Encode$object(_List_fromArray([
         _Utils_Tuple2("contents", $elm$json$Json$Encode$string($.cv)),
         _Utils_Tuple2("path", $elm$json$Json$Encode$string($.f_)),
-        _Utils_Tuple2("warnings", $elm$json$Json$Encode$list(function($2) {
+        _Utils_Tuple2("warnings", $elm$json$Json$Encode$list(function($) {
           return $elm$json$Json$Encode$object(_List_fromArray([
-            _Utils_Tuple2("declaration", $elm$json$Json$Encode$string($2.iw)),
-            _Utils_Tuple2("warning", $elm$json$Json$Encode$string($2.jE))
+            _Utils_Tuple2("declaration", $elm$json$Json$Encode$string($.iw)),
+            _Utils_Tuple2("warning", $elm$json$Json$Encode$string($.jE))
           ]));
         })($.h0))
       ]));
@@ -3930,14 +3927,14 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
               return A2($elm$core$Result$map, $stil4m$elm_syntax$Elm$Syntax$TypeAnnotation$Record, A2($mdgriffith$elm_codegen$Result$Extra$combineMap, function(_v4) {
                 var fieldRange = _v4.a;
                 var _v5 = _v4.b;
-                var name2 = _v5.a;
+                var name = _v5.a;
                 var _v6 = _v5.b;
                 var fieldTypeRange = _v6.a;
                 var fieldType = _v6.b;
                 return A2($elm$core$Result$andThen, function(resolvedField) {
                   var restrictions = A2($mdgriffith$elm_codegen$Internal$Compiler$getRestrictions, annotation, cache);
                   return A2($elm$core$Result$map, function(_v7) {
-                    return A2($stil4m$elm_syntax$Elm$Syntax$Node$Node, fieldRange, _Utils_Tuple2(name2, A2($stil4m$elm_syntax$Elm$Syntax$Node$Node, fieldTypeRange, resolvedField)));
+                    return A2($stil4m$elm_syntax$Elm$Syntax$Node$Node, fieldRange, _Utils_Tuple2(name, A2($stil4m$elm_syntax$Elm$Syntax$Node$Node, fieldTypeRange, resolvedField)));
                   }, A2($mdgriffith$elm_codegen$Internal$Compiler$checkRestrictions, restrictions, resolvedField));
                 }, A3($mdgriffith$elm_codegen$Internal$Compiler$resolveVariables, visited, cache, fieldType));
               }, fields));
@@ -3951,12 +3948,12 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
               }, A2($mdgriffith$elm_codegen$Result$Extra$combineMap, function(_v9) {
                 var fieldRange = _v9.a;
                 var _v10 = _v9.b;
-                var name2 = _v10.a;
+                var name = _v10.a;
                 var _v11 = _v10.b;
                 var fieldTypeRange = _v11.a;
                 var fieldType = _v11.b;
                 return A2($elm$core$Result$map, function(resolvedField) {
-                  return A2($stil4m$elm_syntax$Elm$Syntax$Node$Node, fieldRange, _Utils_Tuple2(name2, A2($stil4m$elm_syntax$Elm$Syntax$Node$Node, fieldTypeRange, resolvedField)));
+                  return A2($stil4m$elm_syntax$Elm$Syntax$Node$Node, fieldRange, _Utils_Tuple2(name, A2($stil4m$elm_syntax$Elm$Syntax$Node$Node, fieldTypeRange, resolvedField)));
                 }, A3($mdgriffith$elm_codegen$Internal$Compiler$resolveVariables, visited, cache, fieldType));
               }, fields));
           }
@@ -4036,9 +4033,9 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
             var varUsed = _v4.a;
             var varList = _v4.b;
             var _v5 = A3($mdgriffith$elm_codegen$Internal$Compiler$rewriteTypeVariablesHelper, existing, varUsed, typevar);
-            var oneUsed2 = _v5.a;
-            var oneType2 = _v5.b;
-            return _Utils_Tuple2(oneUsed2, A2($elm$core$List$cons, $mdgriffith$elm_codegen$Internal$Compiler$nodify(oneType2), varList));
+            var oneUsed = _v5.a;
+            var oneType = _v5.b;
+            return _Utils_Tuple2(oneUsed, A2($elm$core$List$cons, $mdgriffith$elm_codegen$Internal$Compiler$nodify(oneType), varList));
           }), _Utils_Tuple2(renames, _List_Nil), vars);
           var newUsed = _v2.a;
           var newVars = _v2.b;
@@ -6127,8 +6124,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
         var context = _v1.b;
         if (context.$ === 1) {
           if (part.$ === 2) {
-            var tags2 = part.a;
-            return _Utils_Tuple2(accum, $elm$core$Maybe$Just(tags2));
+            var tags = part.a;
+            return _Utils_Tuple2(accum, $elm$core$Maybe$Just(tags));
           } else {
             var otherPart = part;
             return _Utils_Tuple2(A2($elm$core$List$cons, otherPart, accum), $elm$core$Maybe$Nothing);
@@ -6136,8 +6133,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
         } else {
           var contextTags = context.a;
           if (part.$ === 2) {
-            var tags2 = part.a;
-            return _Utils_Tuple2(accum, $elm$core$Maybe$Just(_Utils_ap(contextTags, tags2)));
+            var tags = part.a;
+            return _Utils_Tuple2(accum, $elm$core$Maybe$Just(_Utils_ap(contextTags, tags)));
           } else {
             var otherPart = part;
             return _Utils_Tuple2(A2($elm$core$List$cons, otherPart, A2($elm$core$List$cons, $mdgriffith$elm_codegen$Internal$Comments$DocTags($elm$core$List$sort(contextTags)), accum)), $elm$core$Maybe$Nothing);
@@ -7700,9 +7697,9 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
       var modName = _v0.a;
       var top = _v0.b;
       var tail = _v0.c;
-      var scope2 = _v0.d;
+      var scope = _v0.d;
       var check = _v0.e;
-      return A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, 0, A2($elm$core$List$cons, top, tail), scope2, check);
+      return A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, 0, A2($elm$core$List$cons, top, tail), scope, check);
     };
     var $mdgriffith$elm_codegen$Internal$Compiler$expression = function(toExp) {
       return function(index) {
@@ -7753,9 +7750,9 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
       var modName = _v0.a;
       var top = _v0.b;
       var tail = _v0.c;
-      var scope2 = _v0.d;
+      var scope = _v0.d;
       var check = _v0.e;
-      return A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, top + 1, tail, scope2, check);
+      return A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, top + 1, tail, scope, check);
     };
     var $mdgriffith$elm_codegen$Internal$Compiler$threadHelper = F3(function(index, exps, rendered) {
       threadHelper:
@@ -8717,18 +8714,18 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
       var modName = index.a;
       var top = index.b;
       var tail = index.c;
-      var scope2 = index.d;
+      var scope = index.d;
       var check = index.e;
       var formattedName = $mdgriffith$elm_codegen$Internal$Format$formatValue(desiredName);
-      if (!A2($elm$core$Set$member, formattedName, scope2)) {
-        return _Utils_Tuple2(formattedName, A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, top, tail, A2($elm$core$Set$insert, formattedName, scope2), check));
+      if (!A2($elm$core$Set$member, formattedName, scope)) {
+        return _Utils_Tuple2(formattedName, A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, top, tail, A2($elm$core$Set$insert, formattedName, scope), check));
       } else {
         var protectedName = _Utils_ap(formattedName, $elm$core$String$fromInt(top));
-        if (!A2($elm$core$Set$member, protectedName, scope2)) {
-          return _Utils_Tuple2(protectedName, A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, top + 1, tail, A2($elm$core$Set$insert, protectedName, scope2), check));
+        if (!A2($elm$core$Set$member, protectedName, scope)) {
+          return _Utils_Tuple2(protectedName, A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, top + 1, tail, A2($elm$core$Set$insert, protectedName, scope), check));
         } else {
           var protectedNameLevel2 = _Utils_ap(formattedName, $mdgriffith$elm_codegen$Internal$Index$indexToString(index));
-          return _Utils_Tuple2(protectedNameLevel2, A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, top + 1, tail, A2($elm$core$Set$insert, protectedNameLevel2, scope2), check));
+          return _Utils_Tuple2(protectedNameLevel2, A5($mdgriffith$elm_codegen$Internal$Index$Index, modName, top + 1, tail, A2($elm$core$Set$insert, protectedNameLevel2, scope), check));
         }
       }
     });
@@ -10185,7 +10182,7 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
                     var fieldName = _v29.a;
                     var fieldType = _v29.b;
                     if (gathered.$ === 1) {
-                      var err2 = gathered.a;
+                      var err = gathered.a;
                       return gathered;
                     } else {
                       var _v31 = gathered.a;
@@ -10196,8 +10193,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
                         var fieldExample = _v32.a;
                         return $elm$core$Result$Ok(_Utils_Tuple2(fieldExample.iu, A2($elm$core$List$cons, _Utils_Tuple2(fieldName, fieldExample.c0), renderedFields)));
                       } else {
-                        var err2 = _v32.a;
-                        return $elm$core$Result$Err(err2);
+                        var err = _v32.a;
+                        return $elm$core$Result$Err(err);
                       }
                     }
                   }), $elm$core$Result$Ok(_Utils_Tuple2(context, _List_Nil)), fields);
@@ -10259,8 +10256,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
                       c0: A3($elm$core$List$foldl, $author$project$Example$Interactive$Build$applyBuilder, builtValue.c0, builders)
                     });
                   } else {
-                    var err2 = exampleCall.a;
-                    return $elm$core$Result$Err(err2);
+                    var err = exampleCall.a;
+                    return $elm$core$Result$Err(err);
                   }
                 } else {
                   return A5($author$project$Example$Interactive$Build$buildExampleCall, { ab: false }, context, {
@@ -10456,8 +10453,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
                   c0: A2($mdgriffith$elm_codegen$Elm$Op$pipe, builtStep.c0, built.c0)
                 });
               } else {
-                var err2 = _v3.a;
-                return $elm$core$Result$Err(err2);
+                var err = _v3.a;
+                return $elm$core$Result$Err(err);
               }
             } else {
               var _v4 = $author$project$Example$Type$getArgs($author$project$Example$CallStack$start(step.bg).ak);
@@ -10515,8 +10512,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
               return builtResult;
             }
           } else {
-            var err2 = builtResult.a;
-            return $elm$core$Result$Err(err2);
+            var err = builtResult.a;
+            return $elm$core$Result$Err(err);
           }
         }), $elm$core$Result$Ok(call), $elm$core$List$reverse(callstack.aE));
       } else {
@@ -11288,7 +11285,7 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
                     var fieldName = _v29.a;
                     var fieldType = _v29.b;
                     if (gathered.$ === 1) {
-                      var err2 = gathered.a;
+                      var err = gathered.a;
                       return gathered;
                     } else {
                       var _v31 = gathered.a;
@@ -11299,8 +11296,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
                         var fieldExample = _v32.a;
                         return $elm$core$Result$Ok(_Utils_Tuple2(fieldExample.iu, A2($elm$core$List$cons, A2($mdgriffith$elm_codegen$Elm$tuple, $mdgriffith$elm_codegen$Elm$string(fieldName), fieldExample.c0), renderedFields)));
                       } else {
-                        var err2 = _v32.a;
-                        return $elm$core$Result$Err(err2);
+                        var err = _v32.a;
+                        return $elm$core$Result$Err(err);
                       }
                     }
                   }), $elm$core$Result$Ok(_Utils_Tuple2(context, _List_Nil)), fields);
@@ -11362,8 +11359,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
                       c0: A3($elm$core$List$foldl, $author$project$Example$Interactive$Rendered$applyBuilder, builtValue.c0, builders)
                     });
                   } else {
-                    var err2 = exampleCall.a;
-                    return $elm$core$Result$Err(err2);
+                    var err = exampleCall.a;
+                    return $elm$core$Result$Err(err);
                   }
                 } else {
                   return A5($author$project$Example$Interactive$Rendered$buildExampleCall, { ab: false }, context, {
@@ -11484,8 +11481,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
                   c0: A2($mdgriffith$elm_codegen$Elm$Op$pipe, builtStep.c0, built.c0)
                 });
               } else {
-                var err2 = _v3.a;
-                return $elm$core$Result$Err(err2);
+                var err = _v3.a;
+                return $elm$core$Result$Err(err);
               }
             } else {
               var _v4 = $author$project$Example$Type$getArgs($author$project$Example$CallStack$start(step.bg).ak);
@@ -11539,8 +11536,8 @@ but that's impossible!  Or Elm Codegen's s typechecker is off.`)));
               return builtResult;
             }
           } else {
-            var err2 = builtResult.a;
-            return $elm$core$Result$Err(err2);
+            var err = builtResult.a;
+            return $elm$core$Result$Err(err);
           }
         }), $elm$core$Result$Ok(call), $elm$core$List$reverse(callstack.aE));
       } else {

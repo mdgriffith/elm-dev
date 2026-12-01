@@ -192,30 +192,44 @@ toSub stores options model sub =
     Listen.toSubscription options sub
 
 
-
--- toCmd : App.Stores.Stores -> App.CmdOptions Msg -> Model -> Effect.Effect (App.Msg Msg) -> Cmd (App.Msg Msg)
-
-
+toCmd : App.Stores.Stores -> App.CmdOptions Msg -> Model -> Effect.Effect (App.Msg Msg) -> ( Model, Cmd (App.Msg Msg) )
 toCmd stores options model effect =
-    Effect.toCmd options
-        (\urlBase ->
-            case urlBase of
-                Effect.UrlApi ->
-                    { headers = []
-                    , urlBase = ""
-                    }
+    case effect of
+        Effect.Batch effects ->
+            let
+                step nextEffect ( currentModel, commands ) =
+                    let
+                        ( nextModel, command ) =
+                            toCmd stores options currentModel nextEffect
+                    in
+                    ( nextModel, command :: commands )
 
-                Effect.UrlStaticFile ->
-                    { headers = []
-                    , urlBase = ""
-                    }
+                ( finalModel, reversedCommands ) =
+                    List.foldl step ( model, [] ) effects
+            in
+            ( finalModel, Cmd.batch (List.reverse reversedCommands) )
 
-                Effect.UrlCustom base ->
-                    { headers = []
-                    , urlBase = base
-                    }
-        )
-        effect
+        _ ->
+            ( model, Effect.toCmd options httpTarget effect )
+
+
+httpTarget : Effect.UrlBase -> { headers : List Effect.Header, urlBase : String }
+httpTarget urlBase =
+    case urlBase of
+        Effect.UrlApi ->
+            { headers = []
+            , urlBase = ""
+            }
+
+        Effect.UrlStaticFile ->
+            { headers = []
+            , urlBase = ""
+            }
+
+        Effect.UrlCustom base ->
+            { headers = []
+            , urlBase = base
+            }
 
 
 

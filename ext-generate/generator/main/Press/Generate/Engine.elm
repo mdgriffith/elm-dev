@@ -53,6 +53,11 @@ generate stores allPageDefinitions =
                 )
                 |> Elm.exposeConstructor
             , app pageUsages getPageInit loadPage
+            , Elm.declaration "toRootMsg"
+                (Elm.val "Global"
+                    |> Elm.withType (Type.function [ Type.var "rootMsg" ] (Type.namedWith [] "Msg" [ Type.var "rootMsg" ]))
+                )
+                |> Elm.expose
             ]
 
         -- You're going to be tempted to add aliases for `Page`, `Effect` and `Sub` here
@@ -526,13 +531,7 @@ app routes getPageInit loadPage =
                                 (\flags url key ->
                                     Elm.Let.letIn
                                         (\( newModel, effect ) ->
-                                            Elm.tuple newModel
-                                                (Press.Model.toCmd config
-                                                    (Elm.get "stores" newModel)
-                                                    (Elm.get "key" newModel)
-                                                    (Elm.get "app" newModel)
-                                                    effect
-                                                )
+                                            interpretEffect config newModel effect
                                         )
                                         |> Elm.Let.unpack
                                             (Elm.Arg.tuple
@@ -550,14 +549,7 @@ app routes getPageInit loadPage =
                                 (\msg model ->
                                     Elm.Let.letIn
                                         (\( newModel, effect ) ->
-                                            Elm.tuple newModel
-                                                (Press.Model.toCmd
-                                                    config
-                                                    (Elm.get "stores" newModel)
-                                                    (Elm.get "key" newModel)
-                                                    (Elm.get "app" newModel)
-                                                    effect
-                                                )
+                                            interpretEffect config newModel effect
                                         )
                                         |> Elm.Let.unpack
                                             (Elm.Arg.tuple
@@ -596,6 +588,25 @@ app routes getPageInit loadPage =
             )
         )
         |> Elm.exposeConstructor
+
+
+interpretEffect : Elm.Expression -> Elm.Expression -> Elm.Expression -> Elm.Expression
+interpretEffect config model effect =
+    Elm.Let.letIn
+        (\( appModel, cmd ) ->
+            Elm.tuple
+                (Elm.updateRecord [ ( "app", appModel ) ] model)
+                cmd
+        )
+        |> Elm.Let.unpack
+            (Elm.Arg.tuple (Elm.Arg.var "interpretedApp") (Elm.Arg.var "cmd"))
+            (Press.Model.toCmd config
+                (Elm.get "stores" model)
+                (Elm.get "key" model)
+                (Elm.get "app" model)
+                effect
+            )
+        |> Elm.Let.toExpression
 
 
 initStores : Elm.Expression -> Elm.Expression -> Elm.Expression -> Elm.Expression
