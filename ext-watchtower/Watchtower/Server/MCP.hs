@@ -8,6 +8,7 @@
 module Watchtower.Server.MCP
   ( serve
   , availableToolNamesForTests
+  , combineCheckTestRunsForTests
   , availableToolSchemasForTests
   , xmlBlockForTests
   , dependencyArgumentsValidForTests
@@ -31,7 +32,7 @@ In the app, select STDIO and put `elm-dev` with the arg `mcp` and then hit conne
 
 import Control.Exception (SomeException)
 import qualified Control.Exception as Exception
-import Control.Monad (when)
+import Control.Monad (when, foldM)
 import Control.Monad.IO.Class (liftIO)
 import qualified Control.Concurrent.STM
 import Data.Aeson ((.=))
@@ -783,11 +784,11 @@ runOneDiagnosticTarget state pc includeWarnings limit (index, value) =
     _ -> pure [xmlBlock "diagnostics" [("index", Text.pack (show index)), ("status", "error")] "Expected target object."]
 
 data CheckTestRun = CheckTestRun
-  { checkTestBlock :: Text
-  , checkTestPassed :: Int
-  , checkTestFailed :: Int
-  , checkTestTotal :: Int
-  , checkTestInfrastructureFailed :: Bool
+  { checkTestBlock :: !Text
+  , checkTestPassed :: !Int
+  , checkTestFailed :: !Int
+  , checkTestTotal :: !Int
+  , checkTestInfrastructureFailed :: !Bool
   }
 
 
@@ -820,32 +821,59 @@ runCheckTestsNow pc reportProgress testsObj =
         Just [] -> pure (TestJobs.ActionFailed "Expected at least one test run.")
         Just runs -> do
           let totalRuns = length runs
-          results <- mapM
-            (\(index, value) -> do
-                reportProgress ("Running test configuration " <> Text.pack (show (index + 1)) <> "/" <> Text.pack (show totalRuns))
-                runOneCheckTest pc index value
-            )
+          result <- foldM
+            (\accumulated (index, value) -> do
+                 reportProgress ("Running test configuration " <> Text.pack (show (index + 1)) <> "/" <> Text.pack (show totalRuns))
+                 next <- runOneCheckTest pc index value
+                 Exception.evaluate (appendCheckTestRun accumulated next)
+             )
+            (CheckTestRun "" 0 0 0 False)
             (zip [(0 :: Int)..] runs)
-          pure (combineCheckTestRuns results)
+          pure (combineCheckTestRuns [result])
     Just other -> pure (TestJobs.ActionFailed ("Unknown test selection kind: " <> other))
     Nothing -> pure (TestJobs.ActionFailed "Missing tests.kind.")
 
 
 combineCheckTestRuns :: [CheckTestRun] -> TestJobs.ActionResult
 combineCheckTestRuns results =
-  let body = Text.intercalate "\n\n" (map checkTestBlock results)
-      passed = sum (map checkTestPassed results)
-      failed = sum (map checkTestFailed results)
-      total = sum (map checkTestTotal results)
-  in if any checkTestInfrastructureFailed results
+  let combined = List.foldl' appendCheckTestRun (CheckTestRun "" 0 0 0 False) results
+      body = checkTestBlock combined
+      passed = checkTestPassed combined
+      failed = checkTestFailed combined
+      total = checkTestTotal combined
+  in if checkTestInfrastructureFailed combined
        then TestJobs.ActionFailed body
        else TestJobs.ActionCompleted TestJobs.Completion
          { TestJobs.completionOutcome = if failed > 0 then TestJobs.TestsFailed else TestJobs.TestsPassed
          , TestJobs.completionBody = body
          , TestJobs.completionPassed = passed
          , TestJobs.completionFailed = failed
-         , TestJobs.completionTotal = total
-         }
+          , TestJobs.completionTotal = total
+          }
+
+
+-- Bound the aggregate as each configuration finishes, not only when the job is
+-- retained. Otherwise a large batch holds every individual report until the end.
+appendCheckTestRun :: CheckTestRun -> CheckTestRun -> CheckTestRun
+appendCheckTestRun previous next =
+  let limit = 256 * 1024
+      marker = "\n\n[Output truncated by elm-dev to limit retained test-job memory.]"
+      oldBody = checkTestBlock previous
+      joined = if Text.null oldBody then checkTestBlock next else oldBody <> "\n\n" <> checkTestBlock next
+      body
+        | Text.length oldBody >= limit = oldBody
+        | Text.length joined > limit = Text.copy (Text.take (limit - Text.length marker) joined) <> marker
+        | otherwise = Text.copy joined
+  in CheckTestRun body
+       (checkTestPassed previous + checkTestPassed next)
+       (checkTestFailed previous + checkTestFailed next)
+       (checkTestTotal previous + checkTestTotal next)
+       (checkTestInfrastructureFailed previous || checkTestInfrastructureFailed next)
+
+
+combineCheckTestRunsForTests :: [(Text, Int, Int, Int, Bool)] -> TestJobs.ActionResult
+combineCheckTestRunsForTests =
+  combineCheckTestRuns . map (\(body, passed, failed, total, infrastructureFailed) -> CheckTestRun body passed failed total infrastructureFailed)
 
 
 runOneCheckTest :: Client.ProjectCache -> Int -> JSON.Value -> IO CheckTestRun

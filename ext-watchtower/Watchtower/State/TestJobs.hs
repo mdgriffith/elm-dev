@@ -60,11 +60,11 @@ data JobOutcome
 
 
 data Completion = Completion
-  { completionOutcome :: JobOutcome
-  , completionBody :: Text
-  , completionPassed :: Int
-  , completionFailed :: Int
-  , completionTotal :: Int
+  { completionOutcome :: !JobOutcome
+  , completionBody :: !Text
+  , completionPassed :: !Int
+  , completionFailed :: !Int
+  , completionTotal :: !Int
   }
   deriving (Eq, Show)
 
@@ -260,12 +260,18 @@ finishIfActive :: Registry -> JobId -> UTCTime -> JobStatus -> Text -> Maybe Com
 finishIfActive registry targetId finishedAt status message completion failure = do
   let boundedCompletion = fmap (\value -> value { completionBody = boundRetainedText (completionBody value) }) completion
       boundedFailure = fmap boundRetainedText failure
+      boundedMessage = Text.copy (Text.take 240 message)
+  -- Evaluate before storing: a lazy truncation/count thunk can otherwise keep
+  -- the original, much larger worker result reachable for the entire job TTL.
+  Monad.mapM_ Exception.evaluate boundedCompletion
+  Monad.mapM_ (Exception.evaluate . Text.length) boundedFailure
+  _ <- Exception.evaluate (Text.length boundedMessage)
   STM.atomically $ modifyEntry registry targetId $ \entry ->
     if isActive (jobStatus (entryView entry))
       then entry
         { entryView = (entryView entry)
             { jobStatus = status
-            , jobMessage = message
+            , jobMessage = boundedMessage
             , jobCompletedAt = Just finishedAt
             , jobCompletion = boundedCompletion
             , jobFailure = boundedFailure
@@ -278,9 +284,9 @@ finishIfActive registry targetId finishedAt status message completion failure = 
 
 boundRetainedText :: Text -> Text
 boundRetainedText value
-  | Text.length value <= maxRetainedBodyChars = value
+  | Text.length value <= maxRetainedBodyChars = Text.copy value
   | otherwise =
-      Text.take maxRetainedBodyChars value
+      Text.copy (Text.take maxRetainedBodyChars value)
         <> "\n\n[Output truncated by elm-dev to limit retained test-job memory.]"
 
 

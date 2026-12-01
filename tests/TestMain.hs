@@ -49,6 +49,7 @@ import qualified Terminal
 import qualified Terminal.Chomp as Chomp
 import qualified Watchtower.Live.Client as Client
 import qualified Watchtower.Server.LSP.Protocol as Protocol
+import qualified Watchtower.Server.LSP.Helpers as LspHelpers
 import qualified Watchtower.State.Compile as CompileState
 import qualified Watchtower.State.Versions as Versions
 import qualified Watchtower.State.DocsSnapshot as DocsSnapshot
@@ -103,6 +104,7 @@ import qualified Text.Read as Read
 
 main :: IO ()
 main = do
+  IO.hSetBuffering IO.stdout IO.LineBuffering
   args <- Environment.getArgs
   case args of
     ["dev", "serve", "--silent"] -> do
@@ -120,7 +122,26 @@ main = do
       Daemon.allocateServeParams >>= Daemon.serve
     ["__elm-dev-test-worker", _, responsePath] ->
       BS.writeFile responsePath successWorkerResponse
+    ["__elm-dev-test-check-worker", requestPath, responsePath] ->
+      TestRunner.checkWorkerMain LspHelpers.extractDiagnosticsFromReactorByFile requestPath responsePath
     ["--filewatch-tests"] -> sequence filewatchTests >>= reportTestResults
+    ["--registry-lock-probe", root] -> registryLockProbe root
+    ["--registry-lock-tests"] ->
+      sequence [runTest "registry lock contention does not block the Haskell scheduler" testRegistryLockContention] >>= reportTestResults
+    ["--isolated-test-launcher-tests"] ->
+      sequence
+        [ runTest "isolated test launcher exchanges bounded worker results" testIsolatedTestLauncherSuccess
+        , runTest "isolated test launcher decodes worker timeouts" testIsolatedTestLauncherTimeout
+        , runTest "isolated test launcher kills worker descendants" testIsolatedTestLauncherCancellation
+        , runTest "isolated test launcher supports repeated runs" testIsolatedTestLauncherRepeatedRuns
+        , runTest "test diagnostics use disk-only disposable workers" testIsolatedTestDiagnostics
+        , runTest "test diagnostic worker rejects malformed and oversized responses" testIsolatedTestDiagnosticResponseLimits
+        , runTest "test diagnostic worker failures remain visible" testTestDiagnosticWorkerFailure
+        , runTest "cancelling test diagnostics kills worker descendants" testIsolatedDiagnosticCancellation
+        , runTest "crashed test workers do not leave descendants" testIsolatedWorkerCrashCleanup
+        , runTest "test aggregator artifacts stay out of the file cache" testAggregatorRewriteRefreshesCache
+        , runTest "test batches bound report memory and preserve all counts" testBoundedTestBatchReports
+        ] >>= reportTestResults
     _ -> runTests
 
 runTests :: IO ()
@@ -136,7 +157,8 @@ runTests = do
   daemonResults <- sequence daemonTests
   filewatchResults <- sequence filewatchTests
   dependencyResults <- sequence dependencyTests
-  reportTestResults (fileCacheResults ++ docsResults ++ versionResults ++ generationResults ++ optimizationResults ++ mcpResults ++ daemonResults ++ filewatchResults ++ dependencyResults)
+  lockResults <- sequence [runTest "registry lock contention does not block the Haskell scheduler" testRegistryLockContention]
+  reportTestResults (fileCacheResults ++ docsResults ++ versionResults ++ generationResults ++ optimizationResults ++ mcpResults ++ daemonResults ++ filewatchResults ++ dependencyResults ++ lockResults)
 
 reportTestResults :: [(String, Bool)] -> IO ()
 reportTestResults results = do
@@ -151,8 +173,75 @@ reportTestResults results = do
 
 type NamedTest = IO (String, Bool)
 
+
+-- Run contention in a disposable process: a blocking flock in a non-threaded
+-- runtime can freeze its scheduler, including Haskell timeout delivery.
+testRegistryLockContention :: IO Bool
+testRegistryLockContention =
+  Temp.withSystemTempDirectory "elm-dev-registry-lock" $ \root -> do
+    executable <- Environment.getExecutablePath
+    Process.withCreateProcess
+      ((Process.proc executable ["--registry-lock-probe", root])
+        { Process.std_in = Process.NoStream
+        , Process.std_out = Process.NoStream
+        , Process.std_err = Process.NoStream
+        })
+      (\_ _ _ handle -> do
+        result <- Timeout.timeout 5000000 (wait handle)
+        unless (result == Just Exit.ExitSuccess)
+          (putStrLn ("Registry lock contention probe failed: " ++ show result))
+        pure (result == Just Exit.ExitSuccess))
+  where
+    wait handle = do
+      result <- Process.getProcessExitCode handle
+      case result of
+        Just exitCode -> pure exitCode
+        Nothing -> Concurrent.threadDelay 10000 >> wait handle
+
+
+registryLockProbe :: FilePath -> IO ()
+registryLockProbe root = do
+  Environment.setEnv "ELM_DEV_HOME" root
+  cache <- Stuff.getPackageCache
+  started <- MVar.newEmptyMVar
+  finished <- MVar.newEmptyMVar
+  held <- IORef.newIORef True
+  Stuff.withRegistryLock cache $ do
+    _ <- Concurrent.forkFinally
+      (MVar.putMVar started () >> Stuff.withRegistryLock cache (do
+        overlapped <- IORef.readIORef held
+        when overlapped (fail "Registry lock admitted two owners")))
+      (MVar.putMVar finished)
+    MVar.takeMVar started
+    Concurrent.threadDelay 100000
+    IORef.writeIORef held False
+  MVar.takeMVar finished >>= either Exception.throwIO pure
+  -- An exception in the owner must release the OS lock.
+  failed <- Exception.try (Stuff.withRegistryLock cache (Exception.throwIO (userError "lock probe")))
+    :: IO (Either IOError ())
+  case failed of
+    Left _ -> pure ()
+    Right _ -> fail "Expected lock probe exception"
+  -- Cancelling a waiter must not acquire or leak a lock later.
+  cancelled <- MVar.newEmptyMVar
+  Stuff.withRegistryLock cache $ do
+    thread <- Concurrent.forkFinally
+      (Stuff.withRegistryLock cache (fail "Cancelled waiter acquired the lock"))
+      (MVar.putMVar cancelled)
+    Concurrent.threadDelay 50000
+    Concurrent.killThread thread
+    result <- MVar.takeMVar cancelled
+    case result of
+      Left exception ->
+        case Exception.fromException exception of
+          Just Exception.ThreadKilled -> pure ()
+          _ -> Exception.throwIO exception
+      Right () -> fail "Expected cancelled lock waiter"
+  Stuff.withRegistryLock cache (pure ())
+
 runTest :: String -> IO Bool -> NamedTest
 runTest name action = do
+  putStrLn ("RUN   " ++ name)
   passed <- action
   putStrLn ((if passed then "PASS" else "FAIL") ++ "  " ++ name)
   pure (name, passed)
@@ -532,7 +621,7 @@ mcpTests =
   , runTest "MCP test jobs retain only recent terminal results" testMcpTestJobRetentionBound
   , runTest "MCP test jobs bound retained output" testMcpTestJobOutputBound
   , runTest "hover type index preserves region annotations" testHoverIndexPreservesAnnotations
-  , runTest "test aggregator rewrites refresh cached source" testAggregatorRewriteRefreshesCache
+  , runTest "test aggregator artifacts stay out of the file cache" testAggregatorRewriteRefreshesCache
   , runTest "package test manifest is persisted as an application" testPackageTestManifestIsPersistedAsApplication
   , runTest "spec sources and generated harness remain test-only" testSpecSourcesRemainTestOnly
   , runTest "test source directories deduplicate relative and symlink aliases" testCanonicalSpecSourceDirectories
@@ -548,6 +637,12 @@ mcpTests =
   , runTest "isolated test launcher decodes worker timeouts" testIsolatedTestLauncherTimeout
   , runTest "isolated test launcher kills worker descendants" testIsolatedTestLauncherCancellation
   , runTest "isolated test launcher supports repeated runs" testIsolatedTestLauncherRepeatedRuns
+  , runTest "test diagnostics use disk-only disposable workers" testIsolatedTestDiagnostics
+  , runTest "test diagnostic worker rejects malformed and oversized responses" testIsolatedTestDiagnosticResponseLimits
+  , runTest "test diagnostic worker failures remain visible" testTestDiagnosticWorkerFailure
+  , runTest "cancelling test diagnostics kills worker descendants" testIsolatedDiagnosticCancellation
+  , runTest "crashed test workers do not leave descendants" testIsolatedWorkerCrashCleanup
+  , runTest "test batches bound report memory and preserve all counts" testBoundedTestBatchReports
   ]
 
 daemonTests :: [NamedTest]
@@ -2106,11 +2201,13 @@ testAggregatorRewriteRefreshesCache =
         second = [(Name.fromChars "Example.Tests", Name.fromChars "newTest")]
         path = TestGenerate.generatedDir root FilePath.</> "Everything.elm"
     _ <- TestGenerate.writeAggregator root first
-    _ <- FileCache.readUtf8 path
+    firstCached <- FileCache.lookup path
     _ <- TestGenerate.writeAggregator root second
-    refreshed <- FileCache.readUtf8 path
+    refreshed <- BS.readFile path
+    secondCached <- FileCache.lookup path
     pure
-      ( BS.isInfixOf "Example.Tests.newTest" refreshed
+      ( Maybe.isNothing firstCached && Maybe.isNothing secondCached
+          && BS.isInfixOf "Example.Tests.newTest" refreshed
           && not (BS.isInfixOf "Example.Tests.tests" refreshed)
       )
 
@@ -3797,32 +3894,61 @@ testIsolatedTestLauncherTimeout =
 
 
 testIsolatedTestLauncherCancellation :: IO Bool
-#ifdef mingw32_HOST_OS
-testIsolatedTestLauncherCancellation = pure True
-#else
 testIsolatedTestLauncherCancellation =
+  testWorkerCancellation $ \worker ->
+    TestRunner.runIsolatedWith worker Nothing Nothing Nothing Nothing "/tmp/project"
+
+
+testIsolatedDiagnosticCancellation :: IO Bool
+testIsolatedDiagnosticCancellation =
+  testWorkerCancellation $ \worker -> TestRunner.checkIsolatedWith worker "/tmp/project"
+
+
+testWorkerCancellation :: (FilePath -> IO a) -> IO Bool
+#ifdef mingw32_HOST_OS
+testWorkerCancellation _ = pure True
+#else
+testWorkerCancellation launch =
   Temp.withSystemTempDirectory "elm-dev-worker-cancellation" $ \root -> do
     let worker = root FilePath.</> "worker.sh"
         childPidPath = root FilePath.</> "child.pid"
         script = unlines
           [ "#!/bin/sh"
+          -- Startup must not consume the cancellation deadline. In particular,
+          -- a slow spawn used to cancel this fixture before it had a child.
+          , "sleep 1"
           , "sleep 30 &"
           , "child=$!"
           , "printf '%s' \"$child\" > \"" ++ childPidPath ++ "\""
           , "wait"
           ]
     writeExecutable worker script
-    result <- Timeout.timeout 500000 (TestRunner.runIsolatedWith worker Nothing Nothing Nothing Nothing "/tmp/project")
-    pidExists <- Dir.doesFileExist childPidPath
-    if not pidExists
-      then pure False
-      else do
-        pidText <- readFile childPidPath
-        case Read.readMaybe pidText of
-          Nothing -> pure False
+    completed <- MVar.newEmptyMVar
+    Exception.bracket
+      (Concurrent.forkFinally
+        (launch worker)
+        (MVar.putMVar completed))
+      (\thread -> Concurrent.killThread thread >> MVar.readMVar completed >> pure ())
+      (\thread -> do
+        ready <- Timeout.timeout 5000000 (waitForChildPid childPidPath)
+        case ready of
+          Nothing -> putStrLn "Cancellation worker did not publish its child PID within 5 seconds" >> pure False
           Just pid -> do
+            result <- Timeout.timeout 5000000 $ do
+              Concurrent.killThread thread
+              MVar.readMVar completed
             stopped <- waitForProcessToStop 40 pid
-            pure (case result of { Nothing -> stopped; Just _ -> False })
+            let cancelled = case result of
+                  Just (Left exception) ->
+                    case Exception.fromException exception of
+                      Just Exception.ThreadKilled -> True
+                      _ -> False
+                  _ -> False
+            unless cancelled (putStrLn "Cancellation worker did not finish with ThreadKilled within 5 seconds")
+            unless stopped $ do
+              (_, processState, _) <- Process.readProcessWithExitCode "ps" ["-o", "pid=,ppid=,pgid=,stat=,command=", "-p", show pid] ""
+              putStrLn ("Cancellation worker child is still running: " ++ processState)
+            pure (cancelled && stopped))
 #endif
 
 
@@ -3840,6 +3966,141 @@ testIsolatedTestLauncherRepeatedRuns =
   where
     isSuccess (Right success) = TestRunner.isolatedRendered success == "worker result"
     isSuccess (Left _) = False
+#endif
+
+
+-- Exercise the actual worker, not just its transport. Conflicting parent VFS
+-- contents must be ignored and repeated compiles must not populate its caches.
+testIsolatedTestDiagnostics :: IO Bool
+testIsolatedTestDiagnostics =
+  Temp.withSystemTempDirectory "elm-dev-test-diagnostics" $ \tempRoot -> do
+    root <- Dir.canonicalizePath tempRoot
+    let src = root FilePath.</> "src"
+        testsDir = root FilePath.</> "tests"
+        path = testsDir FilePath.</> "Suite.elm"
+        good = "module Suite exposing (suite)\n\nsuite : Int\nsuite = 1\n"
+        bad = "module Suite exposing (suite)\n\nsuite : Int\nsuite = \"wrong\"\n"
+        manifest = Text.replace
+          "\"direct\": { \"elm/core\": \"1.0.5\" }"
+          "\"direct\": { \"elm/core\": \"1.0.5\", \"elm/random\": \"1.0.0\", \"elm/time\": \"1.0.0\" }"
+          (Text.pack basicElmJson)
+    mapM_ (Dir.createDirectoryIfMissing True) [src, testsDir]
+    BS.writeFile (root FilePath.</> "elm.json") (TextEncoding.encodeUtf8 manifest)
+    BS.writeFile path good
+    FileCache.insert path bad
+    (countBefore, bytesBefore, _) <- FileCache.fileCacheStats
+    successes <- sequence [TestRunner.checkIsolated root | _ <- [1..3 :: Int]]
+    BS.writeFile path bad
+    failure <- TestRunner.checkIsolated root
+    BS.writeFile path good
+    recovered <- TestRunner.checkIsolated root
+    (countAfter, bytesAfter, _) <- FileCache.fileCacheStats
+    manifestCached <- FileCache.lookup (TestGenerate.generatedDir root FilePath.</> "elm.json")
+    sourceCached <- FileCache.lookup path
+    FileCache.delete path
+    let passed result = case result of
+          Right Nothing -> True
+          _ -> False
+        failed = case failure of
+          Right (Just diagnostics) ->
+            case Map.lookup path diagnostics of
+              Just (diagnostic : _) ->
+                not (Text.null (Protocol.diagnosticMessage diagnostic))
+                  && Protocol.diagnosticSeverity diagnostic == Just (Protocol.DiagnosticSeverity 1)
+              _ -> False
+          _ -> False
+    unless (all passed successes && failed && passed recovered) $
+      putStrLn "Disk diagnostic worker failed the success/error/recovery sequence"
+    pure (all passed successes && failed && passed recovered
+      && countBefore == countAfter && bytesBefore == bytesAfter
+      && Maybe.isNothing manifestCached
+      && fmap snd sourceCached == Just bad)
+
+
+testIsolatedTestDiagnosticResponseLimits :: IO Bool
+#ifdef mingw32_HOST_OS
+testIsolatedTestDiagnosticResponseLimits = pure True
+#else
+testIsolatedTestDiagnosticResponseLimits = do
+  results <- mapM (\body ->
+    withWorkerScript (unlines
+      [ "#!/bin/sh"
+      , "[ \"$1\" = \"__elm-dev-test-check-worker\" ] || exit 40"
+      , "[ \"$MODE\" = \"disk\" ] || exit 41"
+      , "case \"$GHCRTS\" in *-M2048m*) ;; *) exit 42 ;; esac"
+      , body
+      ]) $ \worker -> TestRunner.checkIsolatedWith worker "/tmp/project")
+    [ "printf '%s' 'null' > \"$3\""
+    , "printf '%s' 'not json' > \"$3\""
+    , "dd if=/dev/zero bs=1048576 count=9 of=\"$3\" 2>/dev/null"
+    , "exit 7"
+    ]
+  pure $ case results of
+    [Right Nothing, Left (TestRunner.RunFailed malformed), Left (TestRunner.RunFailed oversized), Left (TestRunner.RunFailed exited)] ->
+      "Invalid test diagnostic response" `List.isInfixOf` malformed
+        && "8 MiB" `List.isInfixOf` oversized
+        && "code 7" `List.isInfixOf` exited
+    _ -> False
+#endif
+
+
+testTestDiagnosticWorkerFailure :: IO Bool
+testTestDiagnosticWorkerFailure = do
+  let root = "/tmp/diagnostic-worker-project"
+      path = root FilePath.</> "tests/Suite.elm"
+      proj = Project.Project root root (NE.List path []) [] 1
+      flags = CompileHelpers.Flags CompileHelpers.Dev CompileHelpers.NoOutput CompileHelpers.DebuggerNone
+      info = Client.TestInfo [path] Nothing (Just (Client.TestCheckFailed "result exceeded limit"))
+  compileResult <- STM.newTVarIO Client.NotCompiled
+  testInfo <- STM.newTVarIO (Just info)
+  let pc = Client.ProjectCache proj GenConfig.defaultDocs flags compileResult testInfo
+  pure $ case Map.lookup path (LspHelpers.getTestDiagnosticsByFile pc info) of
+    Just [diagnostic] -> "result exceeded limit" `Text.isInfixOf` Protocol.diagnosticMessage diagnostic
+    _ -> False
+
+
+testBoundedTestBatchReports :: IO Bool
+testBoundedTestBatchReports = do
+  let reports = replicate 100 (Text.replicate 32768 "x", 3, 1, 4, False)
+      bounded body = Text.length body == 256 * 1024
+        && "[Output truncated by elm-dev" `Text.isInfixOf` body
+      success = case MCP.combineCheckTestRunsForTests reports of
+        TestJobs.ActionCompleted completion ->
+          TestJobs.completionPassed completion == 300
+            && TestJobs.completionFailed completion == 100
+            && TestJobs.completionTotal completion == 400
+            && TestJobs.completionOutcome completion == TestJobs.TestsFailed
+            && bounded (TestJobs.completionBody completion)
+        _ -> False
+      lateFailure = case MCP.combineCheckTestRunsForTests (reports ++ [("late worker error", 0, 0, 0, True)]) of
+        TestJobs.ActionFailed body -> bounded body
+        _ -> False
+  pure (success && lateFailure)
+
+
+testIsolatedWorkerCrashCleanup :: IO Bool
+#ifdef mingw32_HOST_OS
+testIsolatedWorkerCrashCleanup = pure True
+#else
+testIsolatedWorkerCrashCleanup =
+  Temp.withSystemTempDirectory "elm-dev-worker-crash" $ \root -> do
+    let worker = root FilePath.</> "worker.sh"
+        childPidPath = root FilePath.</> "child.pid"
+    writeExecutable worker (unlines
+      [ "#!/bin/sh"
+      , "sleep 30 &"
+      , "printf '%s' \"$!\" > \"" ++ childPidPath ++ "\""
+      , "exit 7"
+      ])
+    result <- TestRunner.checkIsolatedWith worker root
+    pid <- waitForChildPid childPidPath
+    stopped <- waitForProcessToStop 40 pid
+    unless stopped $ do
+      _ <- Process.readProcessWithExitCode "kill" ["-KILL", show pid] ""
+      pure ()
+    pure $ stopped && case result of
+      Left (TestRunner.RunFailed message) -> "code 7" `List.isInfixOf` message
+      _ -> False
 #endif
 
 
@@ -3867,6 +4128,7 @@ successWorkerScript :: String
 successWorkerScript = unlines
   [ "#!/bin/sh"
   , "[ \"$1\" = \"__elm-dev-test-worker\" ] || exit 40"
+  , "[ \"$MODE\" = \"disk\" ] || exit 43"
   , "case \"$GHCRTS\" in *-M1024m*) ;; *) exit 41 ;; esac"
   , "case \"$NODE_OPTIONS\" in *--max-old-space-size=768*) ;; *) exit 42 ;; esac"
   , "printf '%s' '" ++ BSChar8.unpack successWorkerResponse ++ "' > \"$3\""
@@ -3886,6 +4148,15 @@ processExists pid = do
   pure $ case (exitCode, dropWhile (== ' ') processState) of
     (Exit.ExitSuccess, state : _) -> state /= 'Z'
     _ -> False
+
+
+waitForChildPid :: FilePath -> IO Int
+waitForChildPid path = do
+  exists <- Dir.doesFileExist path
+  maybePid <- if exists then Read.readMaybe . BSChar8.unpack <$> BS.readFile path else pure Nothing
+  case maybePid of
+    Just pid -> pure pid
+    Nothing -> Concurrent.threadDelay 10000 >> waitForChildPid path
 
 
 waitForProcessToStop :: Int -> Int -> IO Bool

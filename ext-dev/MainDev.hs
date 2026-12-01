@@ -89,6 +89,7 @@ import qualified Control.Exception as Exception
 import qualified Text.Read as Read
 import qualified System.CPUTime as CPUTime
 import qualified Watchtower.Server.MCP.Docs as DocsMarkdown
+import qualified Watchtower.Server.LSP.Helpers as LspHelpers
 
 
 parseModuleList :: String -> Maybe (NE.List Elm.ModuleName.Raw)
@@ -932,6 +933,8 @@ main = do
   case args of
     ["__elm-dev-test-worker", requestPath, responsePath] ->
       Ext.Test.Runner.workerMain requestPath responsePath
+    ["__elm-dev-test-check-worker", requestPath, responsePath] ->
+      Ext.Test.Runner.checkWorkerMain LspHelpers.extractDiagnosticsFromReactorByFile requestPath responsePath
     _ -> commandMain
 
 

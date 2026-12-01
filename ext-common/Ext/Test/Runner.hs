@@ -10,21 +10,25 @@ module Ext.Test.Runner
   , run
   , runIsolated
   , runIsolatedWith
+  , checkIsolated
+  , checkIsolatedWith
+  , checkWorkerMain
   , workerMain
   ) where
 
 import qualified Control.Concurrent as Concurrent
+import qualified Control.Concurrent.MVar as MVar
 import qualified Control.Exception as Exception
 import qualified Data.Aeson as JSON
 import Data.Aeson ((.:), (.:?), (.=))
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.List as List
+import qualified Data.Map.Strict as Map
 import qualified Data.NonEmptyList as NE
 import qualified Data.Name as Name
 import qualified BackgroundWriter
 import qualified Elm.ModuleName as ModuleName
 import qualified Ext.CompileMode
-import qualified Ext.FileCache as FileCache
 import qualified Ext.Test.Discover as Discover
 import qualified Ext.Test.Parse as Parse
 import qualified Ext.Test.Generate as Generate
@@ -46,12 +50,15 @@ import qualified Gen.Javascript as Javascript
 import qualified Gen.Generate as AppGenerate
 import qualified Ext.Test.Result
 import qualified System.Timeout as Timeout
+import qualified Reporting.Exit as CompilerExit
+import qualified Watchtower.Server.LSP.Protocol as LSP
+import System.IO.Unsafe (unsafePerformIO)
 import qualified Data.Time.Clock as Time
 import System.Random (getStdRandom, random)
 #ifndef mingw32_HOST_OS
 import qualified System.Posix.Signals as Signals
 #endif
--- NOTE: Keep this module independent of Watchtower to avoid cycles.
+-- Only depend on the LSP wire types, never on Watchtower state.
 
 
 -- | Failure cases for running tests
@@ -239,22 +246,38 @@ runIsolated mSeconds mGlobs mSeed mFuzz root = do
 
 runIsolatedWith :: FilePath -> Maybe Int -> Maybe [String] -> Maybe Int -> Maybe Int -> FilePath -> IO (Either RunError IsolatedSuccess)
 runIsolatedWith executable mSeconds mGlobs mSeed mFuzz root =
+  launchWorker executable "__elm-dev-test-worker"
+    (WorkerRequest mSeconds mGlobs mSeed mFuzz root) decodeWorkerResponse
+
+
+-- Serialize diagnostic and execution workers together. In particular, they must
+-- not regenerate the same test manifest while another worker is compiling it.
+{-# NOINLINE testWorkerLock #-}
+testWorkerLock :: MVar.MVar ()
+testWorkerLock = unsafePerformIO (MVar.newMVar ())
+
+
+launchWorker :: FilePath -> String -> WorkerRequest -> (FilePath -> IO (Either RunError a)) -> IO (Either RunError a)
+launchWorker executable command request decodeResponse =
+  Exception.handle workerIOFailure $
+  MVar.withMVar testWorkerLock $ \_ ->
   Temp.withSystemTempDirectory "elm-dev-test-worker" $ \tempDir -> do
     environment <- Env.getEnvironment
     let requestPath = tempDir FP.</> "request.json"
         responsePath = tempDir FP.</> "response.json"
         stdoutPath = tempDir FP.</> "stdout"
         stderrPath = tempDir FP.</> "stderr"
-        request = WorkerRequest mSeconds mGlobs mSeed mFuzz root
         workerEnvironment =
-          setEnvironmentVariable "GHCRTS" "-M1024m -N2" $
+          setEnvironmentVariable "MODE" "disk" $
+          setEnvironmentVariable "GHCRTS"
+            (if command == "__elm-dev-test-check-worker" then "-M2048m -N2" else "-M1024m -N2") $
             setEnvironmentVariable "NODE_OPTIONS" "--max-old-space-size=768" environment
     LBS.writeFile requestPath (JSON.encode request)
     exitCode <-
       IO.withBinaryFile stdoutPath IO.WriteMode $ \stdoutHandle ->
         IO.withBinaryFile stderrPath IO.WriteMode $ \stderrHandle ->
           Process.withCreateProcess
-            ((Process.proc executable ["__elm-dev-test-worker", requestPath, responsePath])
+            ((Process.proc executable [command, requestPath, responsePath])
               { Process.std_in = Process.NoStream
               , Process.std_out = Process.UseHandle stdoutHandle
               , Process.std_err = Process.UseHandle stderrHandle
@@ -263,15 +286,70 @@ runIsolatedWith executable mSeconds mGlobs mSeed mFuzz root =
               })
             (\_ _ _ processHandle -> waitForProcessGroup processHandle)
     case exitCode of
-      Exit.ExitSuccess -> decodeWorkerResponse responsePath
+      Exit.ExitSuccess -> decodeResponse responsePath
       Exit.ExitFailure code -> do
         stdout <- readIfPresent stdoutPath
         stderr <- readIfPresent stderrPath
         pure (Left (RunFailed ("Test worker exited with code " ++ show code ++ processDetails stdout stderr)))
 
 
+workerIOFailure :: Exception.IOException -> IO (Either RunError a)
+workerIOFailure problem =
+  pure (Left (RunFailed ("Test worker I/O failed: " ++ Exception.displayException problem)))
+
+
+-- The parent retains only rendered diagnostics, never Reactor errors (which can
+-- reference source bytes, types and compiler graphs).
+checkIsolated :: FilePath -> IO (Either RunError (Maybe (Map.Map FilePath [LSP.Diagnostic])))
+checkIsolated root = do
+  executable <- Env.getExecutablePath
+  checkIsolatedWith executable root
+
+
+checkIsolatedWith :: FilePath -> FilePath -> IO (Either RunError (Maybe (Map.Map FilePath [LSP.Diagnostic])))
+checkIsolatedWith executable root =
+  withCheckTimeout $ launchWorker executable "__elm-dev-test-check-worker"
+    (WorkerRequest Nothing Nothing Nothing Nothing root) $ \responsePath -> do
+      bytes <- readWorkerResponse responsePath
+      pure $ case bytes of
+        Left message -> Left (RunFailed message)
+        Right contents ->
+          case JSON.eitherDecodeStrict' contents of
+            Left message -> Left (RunFailed ("Invalid test diagnostic response: " ++ message))
+            Right result -> Right result
+  where
+    withCheckTimeout action = do
+      result <- Timeout.timeout (900 * 1000000) action
+      pure (maybe (Left (TimedOut 900)) id result)
+
+
+checkWorkerMain :: (CompilerExit.Reactor -> Map.Map FilePath [LSP.Diagnostic]) -> FilePath -> FilePath -> IO ()
+checkWorkerMain renderDiagnostics requestPath responsePath = do
+  Ext.CompileMode.setModeDisk
+  requestBytes <- LBS.readFile requestPath
+  case JSON.eitherDecode requestBytes of
+    Left message -> ioError (userError ("Invalid test diagnostic request: " ++ message))
+    Right request -> do
+      let root = requestRoot request
+      generated <- AppGenerate.run root
+      either (ioError . userError) pure generated
+      files <- Discover.discoverTestFiles root
+      result <- case files of
+        [] -> pure (Right ())
+        first : rest -> TestCompile.compile root (NE.List first rest)
+      diagnostics <- case result of
+        Right () -> pure Nothing
+        Left problem ->
+          let rendered = renderDiagnostics problem
+          in if Map.null rendered
+               then ioError (userError (CompilerExit.toString (CompilerExit.reactorToReport problem)))
+               else pure (Just rendered)
+      LBS.writeFile responsePath (JSON.encode diagnostics)
+
+
 workerMain :: FilePath -> FilePath -> IO ()
 workerMain requestPath responsePath = do
+  Ext.CompileMode.setModeDisk
   requestBytes <- LBS.readFile requestPath
   response <-
     case JSON.eitherDecode requestBytes of
@@ -318,12 +396,11 @@ maxWorkerOutputChars = 256 * 1024
 
 decodeWorkerResponse :: FilePath -> IO (Either RunError IsolatedSuccess)
 decodeWorkerResponse responsePath = do
-  exists <- Dir.doesFileExist responsePath
-  if not exists
-    then pure (Left (RunFailed "Test worker exited without producing a result."))
-    else do
-      bytes <- LBS.readFile responsePath
-      pure $ case JSON.eitherDecode bytes of
+  contents <- readWorkerResponse responsePath
+  case contents of
+    Left message -> pure (Left (RunFailed message))
+    Right bytes ->
+      pure $ case JSON.eitherDecodeStrict' bytes of
         Left message -> Left (RunFailed ("Invalid test worker response: " ++ message))
         Right (WorkerSucceeded success) -> Right success
         Right (WorkerFailed message maybeTimeout) ->
@@ -332,42 +409,59 @@ decodeWorkerResponse responsePath = do
             Nothing -> Left (RunFailed message)
 
 
+-- Bound what crosses into the long-lived process, including malformed workers.
+-- Fail explicitly instead of silently dropping diagnostics on oversized results.
+readWorkerResponse :: FilePath -> IO (Either String BS.ByteString)
+readWorkerResponse path = do
+  exists <- Dir.doesFileExist path
+  if not exists
+    then pure (Left "Test worker exited without producing a result.")
+    else IO.withBinaryFile path IO.ReadMode $ \handle -> do
+      let maxBytes = 8 * 1024 * 1024
+      bytes <- BS.hGet handle (maxBytes + 1)
+      pure $ if BS.length bytes > maxBytes
+        then Left "Test worker result exceeded the 8 MiB limit."
+        else Right bytes
+
+
 waitForProcessGroup :: Process.ProcessHandle -> IO Exit.ExitCode
-waitForProcessGroup processHandle =
-  wait `Exception.onException` stopProcessGroup processHandle
-  where
+waitForProcessGroup processHandle = do
+#ifndef mingw32_HOST_OS
+  -- Capture before waiting: getPid can return Nothing after the leader exits,
+  -- even when its compiler/Node descendants are still alive.
+  maybePid <- Process.getPid processHandle
+#endif
+  let
     wait = do
       maybeExit <- Process.getProcessExitCode processHandle
       case maybeExit of
         Just exitCode -> pure exitCode
         Nothing -> Concurrent.threadDelay 10000 >> wait
-
-
-stopProcessGroup :: Process.ProcessHandle -> IO ()
-stopProcessGroup processHandle = do
-#ifndef mingw32_HOST_OS
-  maybePid <- Process.getPid processHandle
-#endif
-  _ <- Exception.try (Process.interruptProcessGroupOf processHandle) :: IO (Either Exception.SomeException ())
-  Concurrent.threadDelay 100000
+    stop = do
 #ifdef mingw32_HOST_OS
-  maybeExit <- Process.getProcessExitCode processHandle
-  case maybeExit of
-    Just _ -> pure ()
-    Nothing -> Process.terminateProcess processHandle
-#else
-  case maybePid of
-    Nothing -> do
+      _ <- Exception.try (Process.interruptProcessGroupOf processHandle) :: IO (Either Exception.SomeException ())
+      Concurrent.threadDelay 100000
       maybeExit <- Process.getProcessExitCode processHandle
       case maybeExit of
         Just _ -> pure ()
         Nothing -> Process.terminateProcess processHandle
-    Just pid -> do
-      _ <- Exception.try (Signals.signalProcessGroup Signals.sigKILL (fromIntegral pid)) :: IO (Either Exception.SomeException ())
-      pure ()
+#else
+      case maybePid of
+        Nothing -> do
+          maybeExit <- Process.getProcessExitCode processHandle
+          case maybeExit of
+            Just _ -> pure ()
+            Nothing -> Process.terminateProcess processHandle
+        Just pid -> do
+          _ <- Exception.try (Signals.signalProcessGroup Signals.sigINT (fromIntegral pid)) :: IO (Either Exception.SomeException ())
+          Concurrent.threadDelay 100000
+          _ <- Exception.try (Signals.signalProcessGroup Signals.sigKILL (fromIntegral pid)) :: IO (Either Exception.SomeException ())
+          pure ()
 #endif
-  _ <- Exception.try (Process.waitForProcess processHandle) :: IO (Either Exception.SomeException Exit.ExitCode)
-  pure ()
+      _ <- Exception.try (Process.waitForProcess processHandle) :: IO (Either Exception.SomeException Exit.ExitCode)
+      pure ()
+  -- Also reap descendants after a worker crash or an otherwise normal exit.
+  wait `Exception.finally` stop
 
 
 setEnvironmentVariable :: String -> String -> [(String, String)] -> [(String, String)]
@@ -403,7 +497,7 @@ runNode mGlobs seed runs root = do
 runPreparedNode :: Maybe [String] -> Int -> Int -> FilePath -> IO (Either Javascript.RunError (BS.ByteString, [(ModuleName.Raw, Name.Name)], [FilePath]))
 runPreparedNode mGlobs seed runs root = do
   BackgroundWriter.withScope $ \scope -> do
-    Ext.CompileMode.setModeMemory
+    Ext.CompileMode.setModeDisk
     testFiles <- Discover.discoverTestFiles root
     case testFiles of
       [] -> pure (Left $ Javascript.Other $ "No .elm files found in " ++ (root FP.</> "tests"))
@@ -447,7 +541,7 @@ runPreparedNode mGlobs seed runs root = do
                 let genDir = Generate.generatedDir root
                 Dir.createDirectoryIfMissing True genDir
                 let runnerPath = genDir `FP.combine` "Runner.elm"
-                FileCache.writeUtf8AllTheWayToDisk runnerPath Templates.runnerElm
+                BS.writeFile runnerPath Templates.runnerElm
                 compiledR <- TestCompile.compileRunner root (NE.List runnerPath [])
                 case compiledR of
                   Left err -> pure (Left (Javascript.Other err))

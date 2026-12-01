@@ -26,7 +26,7 @@ import qualified Watchtower.Live.Client as Client
 import qualified Watchtower.Server.LSP.EditorsOpen as EditorsOpen
 import qualified Reporting.Warning as Warning
 import qualified Watchtower.Server.DevWS as DevWS
-import qualified Ext.Test.Compile as TestCompile
+import qualified Ext.Test.Runner as TestRunner
 import qualified Ext.Log
 import qualified System.FilePath as FP
 import qualified Ext.FileCache
@@ -810,7 +810,7 @@ compileTestsWithTrace state@(Client.State _ _ _ _ _ _ _ mWorkspaceDiagsRequested
                 , PerfTrace.text "outcome" "no_test_files"
                 ]
                 (pure ())
-            (x:xs) -> do
+            (_:_) -> do
               let root = Ext.Dev.Project.getRoot proj
                   targetVersion = Versions.compileVersion versions
               PerfTrace.span
@@ -823,7 +823,7 @@ compileTestsWithTrace state@(Client.State _ _ _ _ _ _ _ mWorkspaceDiagsRequested
                 , PerfTrace.int "test_file_count" (length files)
                 ]
                 $ do
-                  compiledR <- TestCompile.compile root (NE.List x xs)
+                  compiledR <- TestRunner.checkIsolated root
                   Metrics.increment "compile.test_projects"
                   PerfTrace.event
                     (Client.trace state)
@@ -831,7 +831,7 @@ compileTestsWithTrace state@(Client.State _ _ _ _ _ _ _ mWorkspaceDiagsRequested
                     [ PerfTrace.text "trace_id" traceId
                     , PerfTrace.text "project_root" root
                     , PerfTrace.int "project_short_id" (Ext.Dev.Project._shortId proj)
-                    , PerfTrace.text "outcome" (case compiledR of Left _ -> "error"; Right () -> "success")
+                    , PerfTrace.text "outcome" (case compiledR of Right Nothing -> "success"; _ -> "error")
                     ]
                   versionsVar <- Versions.getOrInit root
                   stored <- STM.atomically $ do
@@ -845,8 +845,10 @@ compileTestsWithTrace state@(Client.State _ _ _ _ _ _ _ mWorkspaceDiagsRequested
                           Just info -> do
                             let testCompilation =
                                   case compiledR of
-                                    Left reactorErr -> Client.TestError reactorErr
-                                    Right () -> Client.TestSuccess
+                                    Left (TestRunner.RunFailed message) -> Client.TestCheckFailed message
+                                    Left (TestRunner.TimedOut seconds) -> Client.TestCheckFailed ("Test diagnostics timed out after " ++ show seconds ++ " seconds.")
+                                    Right (Just diagnostics) -> Client.TestError diagnostics
+                                    Right Nothing -> Client.TestSuccess
                             STM.writeTVar mTestVar (Just info { Client.testResults = Nothing, Client.testCompilation = Just testCompilation })
                             STM.writeTVar versionsVar (latestVersions { Versions.testCompileVersion = Just targetVersion })
                             pure True

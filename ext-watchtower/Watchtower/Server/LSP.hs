@@ -686,8 +686,8 @@ projectPublishDiagnosticsByFile state allProjects connectionOpenPaths projectCac
   testDiagsMap <- do
     mTi <- Control.Concurrent.STM.readTVarIO mTest
     case mTi of
-      Just (Client.TestInfo _ _ (Just (Client.TestError reactorErr))) ->
-        pure (Helpers.getDiagnosticsFromTestReactorByFile projectCache reactorErr)
+      Just info ->
+        pure (Helpers.getTestDiagnosticsByFile projectCache info)
       _ -> pure Map.empty
   let ownedProjectDiagsMap = filterOwnedProjectDiagnosticsForPush allProjects projectCache projectDiagsMap
       diagsMap = Map.unionWith (++) ownedProjectDiagsMap testDiagsMap
@@ -1793,12 +1793,12 @@ workspaceItemsForProjectUntraced :: Map.Map Text Text -> Live.State -> [Client.P
 workspaceItemsForProjectUntraced previousResultIds state allProjects connectionOpenPaths projectCache@(Client.ProjectCache proj _ _ _ mTest) = do
   -- Compiler diagnostics grouped by file (project)
   projectDiagsMap <- Helpers.getProjectDiagnosticsByFile state projectCache
-  -- Test diagnostics grouped by file (if a test reactor error exists)
+  -- Test diagnostics grouped by file (rendered in the disposable worker)
   testDiagsMap <- do
     mTi <- Control.Concurrent.STM.readTVarIO mTest
     case mTi of
-      Just (Client.TestInfo _ _ (Just (Client.TestError reactorErr))) ->
-        pure (Helpers.getDiagnosticsFromTestReactorByFile projectCache reactorErr)
+      Just info ->
+        pure (Helpers.getTestDiagnosticsByFile projectCache info)
       _ -> pure Map.empty
 
   let (ownedProjectDiagsMap, suppressedProjectFiles) = filterOwnedDiagnostics allProjects projectCache projectDiagsMap

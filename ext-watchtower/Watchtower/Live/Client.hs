@@ -116,7 +116,7 @@ import qualified Watchtower.Websocket
 import qualified Ext.Trace as Trace
 import qualified Ext.CompileHelpers.Generic
 import qualified Watchtower.Server.LSP.EditorsOpen as EditorsOpen
-import Watchtower.Server.LSP.Protocol (Uri)
+import Watchtower.Server.LSP.Protocol (Uri, Diagnostic)
 
 -- Tracks which URIs a connection last received diagnostics for,
 -- and whether that snapshot is out-of-date due to a recompile trigger.
@@ -1014,7 +1014,8 @@ data TestResults = TestResults
 -- Expanded test tracking persisted on each project
 data TestCompilationResult
   = TestSuccess
-  | TestError Reporting.Exit.Reactor
+  | TestError (Map.Map FilePath [Diagnostic])
+  | TestCheckFailed String
 
 data TestInfo = TestInfo
   { testFiles :: [FilePath]

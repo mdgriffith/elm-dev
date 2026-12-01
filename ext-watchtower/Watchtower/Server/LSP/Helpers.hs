@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-module Watchtower.Server.LSP.Helpers (getDiagnosticsForProject, getProjectDiagnosticsByFile, getUnchangedProjectDiagnosticsByFile, getDiagnosticsFromTestReactorByFile, getWarningsForFile, warningToUnusedDiagnostic, unusedModuleDiagnosticForFile, warningToCodeLens, findAllReferences, findDefinition, showHover) where
+module Watchtower.Server.LSP.Helpers (getDiagnosticsForProject, getProjectDiagnosticsByFile, getUnchangedProjectDiagnosticsByFile, getTestDiagnosticsByFile, extractDiagnosticsFromReactorByFile, getWarningsForFile, warningToUnusedDiagnostic, unusedModuleDiagnosticForFile, warningToCodeLens, findAllReferences, findDefinition, showHover) where
 
 import Data.Aeson
 import qualified Watchtower.Live.Client
@@ -57,8 +57,12 @@ getDiagnosticsForProject state projectCache maybeFilePath = do
   -- Test diagnostics (if present)
   let testDiags =
         case testInfo of
-          Just (Watchtower.Live.Client.TestInfo _ _ (Just (Watchtower.Live.Client.TestError reactorErr))) | shouldIncludeTestDiagnostics projectCache maybeFilePath ->
-            extractDiagnosticsFromReactor maybeFilePath reactorErr
+          Just info | shouldIncludeTestDiagnostics projectCache maybeFilePath ->
+            concat
+              (Map.elems
+                (Map.filterWithKey
+                  (\path _ -> maybe True (\target -> System.FilePath.normalise path == System.FilePath.normalise target) maybeFilePath)
+                  (testDiagnosticsByFile info)))
           _ -> []
 
   pure (projectDiags ++ testDiags)
@@ -112,12 +116,36 @@ extractDiagnosticsFromReactorByFile reactor =
       in Map.fromListWith (++) pairs
     _ -> Map.empty
 
--- | Public wrapper to obtain diagnostics grouped by file from a test compile reactor error.
-getDiagnosticsFromTestReactorByFile :: Watchtower.Live.Client.ProjectCache -> Reporting.Exit.Reactor -> Map.Map FilePath [Diagnostic]
-getDiagnosticsFromTestReactorByFile projectCache reactor =
+-- | Only rendered wire diagnostics cross the test worker boundary.
+getTestDiagnosticsByFile :: Watchtower.Live.Client.ProjectCache -> Watchtower.Live.Client.TestInfo -> Map.Map FilePath [Diagnostic]
+getTestDiagnosticsByFile projectCache info =
   Map.filterWithKey
     (\path _ -> isProjectTestFile (Watchtower.Live.Client.getProjectRoot projectCache) path)
-    (extractDiagnosticsFromReactorByFile reactor)
+    (testDiagnosticsByFile info)
+
+testDiagnosticsByFile :: Watchtower.Live.Client.TestInfo -> Map.Map FilePath [Diagnostic]
+testDiagnosticsByFile info =
+  case Watchtower.Live.Client.testCompilation info of
+    Just (Watchtower.Live.Client.TestError diagnostics) -> diagnostics
+    Just (Watchtower.Live.Client.TestCheckFailed message) ->
+      case Watchtower.Live.Client.testFiles info of
+        path : _ -> Map.singleton path [workerFailureDiagnostic message]
+        [] -> Map.empty
+    _ -> Map.empty
+
+workerFailureDiagnostic :: String -> Diagnostic
+workerFailureDiagnostic message =
+  Diagnostic
+    { diagnosticRange = Range (Position 0 0) (Position 0 0)
+    , diagnosticSeverity = Just (DiagnosticSeverity 1)
+    , diagnosticCode = Nothing
+    , diagnosticCodeDescription = Nothing
+    , diagnosticSource = Just "elm-dev"
+    , diagnosticMessage = "Test diagnostic worker failed: " <> Text.pack message
+    , diagnosticTags = Nothing
+    , diagnosticRelatedInformation = Nothing
+    , diagnosticData = Nothing
+    }
 
 shouldIncludeTestDiagnostics :: Watchtower.Live.Client.ProjectCache -> Maybe FilePath -> Bool
 shouldIncludeTestDiagnostics projectCache maybeFilePath =
