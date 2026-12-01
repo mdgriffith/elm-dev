@@ -91,4 +91,4 @@ waitForProcessInterruptibly processHandle = do
 
 -- Dynamically adjusted by build.sh to make sure haskell doesn't bamboozle us.
 version :: String
-version = "9b21263193ec780e"
+version = "0939606423a9d5cb"
